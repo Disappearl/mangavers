@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Чистовик</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<svg hidden>
+  <defs>
+    <g id="i-type"><path d="M12 4c5 0 8.5 2.8 8.5 6.5S17 17 12 17c-1 0-2-.1-2.9-.4L4.5 19l1.2-3.8C4.3 14 3.5 12.4 3.5 10.5 3.5 6.8 7 4 12 4Z"/><path d="M8.8 8.5h6.4M12 8.5v5"/></g>
+    <g id="i-clean"><path d="M14.5 4.5 19.5 9.5 11 18H7l-2.5-2.5a1.5 1.5 0 0 1 0-2.1L14.5 4.5Z"/><path d="M9.5 9.5l5 5M13 20h7"/></g>
+    <g id="i-back"><path d="M5 10h9a5 5 0 0 1 0 10h-3"/><path d="M8.5 6 4.5 10l4 4"/></g>
+    <g id="i-paint"><path d="M19.5 4.5 10.5 13.5M8 13.5c2 0 3 1.3 3 2.8 0 2.2-2 3.7-4.5 3.7-1.5 0-2.5-.5-3-1 1.5-.3 1.5-1.3 1.7-2.7.200-1.6 1.3-2.8 2.8-2.8Z"/></g>
+    <g id="i-hand"><path d="M7.5 12V6.5a1.5 1.5 0 0 1 3 0V11m0-1V5a1.5 1.5 0 0 1 3 0v6m0-4.5a1.5 1.5 0 0 1 3 0V12m0-2.5a1.5 1.5 0 0 1 3 0V15c0 3-2.2 5.5-5.5 5.5-3 0-4.5-1.5-6-4l-2.3-3.7a1.4 1.4 0 0 1 2.3-1.6l1.5 1.8"/></g>
+    <g id="i-spots"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M10.5 10 12.5 8.5V15.5"/></g>
+    <g id="i-undo"><path d="M4.5 9.5h10a5 5 0 0 1 0 10H9"/><path d="M8.5 5.5 4.5 9.5l4 4"/></g>
+    <g id="i-redo"><path d="M19.5 9.5h-10a5 5 0 0 0 0 10H15"/><path d="M15.5 5.5l4 4-4 4"/></g>
+    <g id="i-eye"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></g>
+    <g id="i-brush"><circle cx="12" cy="12" r="6.5"/></g>
+    <g id="i-lasso"><path d="M12 5c5 0 8.5 2 8.5 5s-3.5 5-8.5 5-8.5-2-8.5-5S7 5 12 5Z"/><path d="M7 14.3c-1.5 1.2-1.5 3.2.5 3.7 1.5.4 2 1.5 1 2.5"/></g>
+    <g id="i-rect"><rect x="4.5" y="6" width="15" height="12" rx="1"/></g>
+    <g id="i-gear"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></g>
+    <g id="i-down"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></g>
+    <g id="i-left"><path d="M4 6h16M4 12h10M4 18h13"/></g>
+    <g id="i-center"><path d="M4 6h16M7 12h10M5.5 18h13"/></g>
+    <g id="i-right"><path d="M4 6h16M10 12h10M7 18h13"/></g>
+    <g id="i-pen"><path d="m4.5 19.5 1-4L16 5l3 3L8.5 18.5l-4 1Z"/></g>
+    <g id="i-folder"><path d="M3.5 18.5v-12h6l2 2.5h9v9.5h-17Z"/></g>
+    <g id="i-files"><path d="M8.5 4.5h7l4 4v11h-11v-15Z"/><path d="M5 8v12.5"/></g>
+    <g id="i-save"><path d="M12 4.5v10.5M7.5 11l4.5 4.5 4.5-4.5M4.5 19.5h15"/></g>
+    <g id="i-open"><path d="M12 15.5V5M7.5 9.5 12 5l4.5 4.5M4.5 19.5h15"/></g>
+    <g id="i-min"><path d="M6 12.5h12"/></g>
+    <g id="i-max"><rect x="6.5" y="6.5" width="11" height="11" rx="1"/></g>
+    <g id="i-close"><path d="m7 7 10 10M17 7 7 17"/></g>
+    <g id="i-plus"><path d="M12 5v14M5 12h14"/></g>
+    <g id="i-trash"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7"/></g>
+    <g id="i-pick"><path d="m14 6 4 4M12.5 7.5l4 4L8 20H4v-4l8.5-8.5ZM15.5 4.5a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L18 10l-4-4 1.5-1.5Z"/></g>
+    <g id="i-more"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.6"/></g>
+  </defs>
+</svg>
+
+<header id="bar" data-tauri-drag-region>
+  <div class="brand" data-tauri-drag-region>
+    <svg class="mark" viewBox="0 0 28 24" aria-hidden="true"><path d="M14 2c7 0 12 3.6 12 8.6S21 19 14 19c-1.3 0-2.6-.1-3.8-.4L4 22l1.5-5.2C3.3 15.3 2 13.1 2 10.6 2 5.6 7 2 14 2Z"/></svg>
+    <b data-tauri-drag-region>Чистовик</b>
+  </div>
+  <button id="chapter" class="ghost" hidden title="Другая глава и настройки главы"></button>
+  <span class="grow" data-tauri-drag-region></span>
+  <button id="update" class="pill" hidden></button>
+  <div id="acts" class="acts" hidden>
+    <button id="undo" class="icon" title="Отменить (Ctrl+Z)"><svg viewBox="0 0 24 24"><use href="#i-undo"/></svg></button>
+    <button id="redo" class="icon" title="Вернуть отменённое (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><use href="#i-redo"/></svg></button>
+    <button id="compare" class="icon" title="Показать оригинал, пока зажато (Q)"><svg viewBox="0 0 24 24"><use href="#i-eye"/></svg></button>
+    <button id="settings" class="icon" title="Настройки"><svg viewBox="0 0 24 24"><use href="#i-gear"/></svg></button>
+  </div>
+  <div id="win" class="win" hidden>
+    <button data-w="minimize" title="Свернуть"><svg viewBox="0 0 24 24"><use href="#i-min"/></svg></button>
+    <button data-w="toggleMaximize" title="Развернуть"><svg viewBox="0 0 24 24"><use href="#i-max"/></svg></button>
+    <button data-w="close" class="x" title="Закрыть"><svg viewBox="0 0 24 24"><use href="#i-close"/></svg></button>
+  </div>
+</header>
+
+<main id="work" hidden>
+  <aside id="left">
+    <section id="script">
+      <div class="tight">
+        <button id="paste" class="btn">Вставить текст</button>
+        <button id="edit" class="btn quiet" title="Править сценарий целиком">Править</button>
+        <button id="auto-place" class="btn quiet" title="Разложить реплики по баблам этой страницы в порядке чтения">Разложить</button>
+      </div>
+      <div class="sheet">
+        <div id="rows" tabindex="0" role="listbox" aria-label="Реплики"></div>
+        <textarea id="raw" hidden spellcheck="false" aria-label="Сценарий"></textarea>
+      </div>
+    </section>
+    <section id="styles">
+      <div class="tight head">
+        <h2>Стили</h2>
+        <button id="style-folder" class="ghost small"></button>
+        <button id="style-more" class="icon small" title="Папки, импорт из TyperTools, экспорт"><svg viewBox="0 0 24 24"><use href="#i-more"/></svg></button>
+        <button id="style-add" class="icon small" title="Новый стиль"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
+      </div>
+      <div id="style-list" role="listbox" aria-label="Стили"></div>
+    </section>
+  </aside>
+
+  <section id="stage">
+    <div id="opts"></div>
+    <div id="well">
+      <canvas id="cv" tabindex="0" aria-label="Страница"></canvas>
+      <nav id="tools" aria-label="Инструменты"></nav>
+      <div id="zoom"></div>
+      <div id="hint" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <aside id="right"></aside>
+
+  <footer id="foot">
+    <button id="load" class="big quiet"><svg viewBox="0 0 24 24"><use href="#i-open"/></svg>Загрузить</button>
+    <div id="strip" aria-label="Страницы"></div>
+    <button id="batch" class="big quiet"><svg viewBox="0 0 24 24"><use href="#i-clean"/></svg>Автоклин</button>
+    <button id="save" class="big"><svg viewBox="0 0 24 24"><use href="#i-save"/></svg>Сохранить</button>
+  </footer>
+</main>
+
+<div id="start" hidden></div>
+<div id="drop" hidden><p>Отпустите, чтобы открыть главу</p></div>
+<div id="pop" hidden></div>
+<div id="toasts" aria-live="polite"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+# Метка v* несёт в папке release/ уже подписанное обновление; здесь оно только прикладывается к выпуску.
+name: Выпуск
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jq -r .notes release/update.json > notes.md
+          gh release create "$GITHUB_REF_NAME" release/chistovik-update.zip release/update.json \
+            --verify-tag --title "Чистовик ${GITHUB_REF_NAME#v}" --notes-file notes.md

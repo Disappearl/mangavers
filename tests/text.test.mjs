@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parse, reconcile, markup } from '../ui/script.js';
+import { atoms, breaks, fit, shapeOf, widthIn } from '../ui/fit.js';
+
+const rows = (t) => t.split('\n').map((raw, i) => ({ id: `r${i}`, raw }));
+const styles = [
+  { id: 'say', prefixes: ['д:'] },
+  { id: 'yell', prefixes: ['к:', '!:'], folder: 'loud' },
+  { id: 'also', prefixes: ['к:'], folder: 'loud' },
+];
+
+test('сценарий разбирается по правилам TyperTools', () => {
+  const r = parse(rows('Page 1\nд: Привет.\n## заметка\n// И тебе.\n\nк:Стой!\nПросто.\nСтраница 2\n//: Эй'), { styles, folders: [{ id: 'loud' }] });
+  assert.deepEqual(r.map((x) => x.kind), ['page', 'line', 'note', 'line', 'blank', 'line', 'line', 'page', 'line']);
+  assert.deepEqual(r.filter((x) => x.kind === 'line').map((x) => [x.n, x.text, x.style, x.page]), [
+    [1, 'Привет.', 'say', 1],
+    [2, 'И тебе.', 'say', 1],
+    [3, 'Стой!', 'yell', 1],
+    [4, 'Просто.', null, 1],
+    [5, 'Эй', 'yell', 2],
+  ]);
+});
+
+test('префикс снимается только с начала строки', () => {
+  const [r] = parse(rows('д: он сказал д: и ушёл'), { styles });
+  assert.equal(r.text, 'он сказал д: и ушёл');
+});
+
+test('страница — это строка целиком, а не слово в реплике', () => {
+  assert.equal(parse(rows('Страница 5 вырвана!'))[0].kind, 'line');
+  assert.equal(parse(rows('--- 12 стр. ---'))[0].page, 12);
+});
+
+test('правка сценария не рвёт связь реплик', () => {
+  const old = rows('а\nб\nв\nг');
+  const next = reconcile(old, 'а\nновая\nб\nв поправлена\nг\n\n');
+  assert.deepEqual(next.map((r) => r.raw), ['а', 'новая', 'б', 'в поправлена', 'г']);
+  assert.deepEqual([next[0].id, next[2].id, next[3].id, next[4].id], ['r0', 'r1', 'r2', 'r3']);
+  assert.ok(!['r0', 'r1', 'r2', 'r3'].includes(next[1].id));
+});
+
+test('звёздочки дают начертание, одиночные остаются', () => {
+  assert.deepEqual(markup('я **сам** *так* 5*3'), { s: 'я сам так 5*3', f: [0, 0, 1, 1, 1, 0, 2, 2, 2, 0, 0, 0, 0] });
+});
+
+test('перенос не отрывает мягкий знак и короткие хвосты', () => {
+  for (const w of ['иномирная', 'осторожнее', 'большинство', 'подъезд', 'потрясающе', 'майонез']) {
+    for (const k of breaks(w)) {
+      assert.ok(k >= 2 && w.length - k >= 2, w);
+      assert.ok(!/^[ьъй]/.test(w.slice(k)), `${w.slice(0, k)}-${w.slice(k)}`);
+      assert.ok(/[аеёиоуыэюя]/.test(w.slice(0, k)) && /[аеёиоуыэюя]/.test(w.slice(k)));
+    }
+  }
+  assert.ok(breaks('иномирная').length > 1);
+  assert.deepEqual(breaks('ещё'), []);
+  const at = (w) => breaks(w).map((k) => `${w.slice(0, k)}-${w.slice(k)}`);
+  for (const good of ['импорт-ный', 'сес-тра', 'серд-це', 'позд-ний', 'рас-плата', 'быс-трее', 'верх-ний']) assert.ok(at(good.replace('-', '')).includes(good), good);
+  assert.ok(!at('импортный').includes('импор-тный'));
+});
+
+const lay = (s, box, opt = {}) => {
+  const A = atoms(s, (a, b) => (b - a) * 0.55, opt.soft || 0);
+  const r = fit(A, { wide: (a, b) => widthIn(box, a, b), height: box.h, cap: 0.7, lead: 1, space: 0.3, hyphen: 0.3, round: !box.shape, ...opt });
+  let i = 0;
+  return { ...r, text: r.ends.map((e) => { const a = A[i].from; i = e + 1; return s.slice(a, A[e].to) + (A[e].after === 'soft' ? '-' : ''); }) };
+};
+
+test('в овале средние строки длиннее крайних', () => {
+  const oval = Array.from({ length: 32 }, (_, i) => { const t = (i + 0.5) / 16 - 1; const v = Math.sqrt(1 - t * t); return [-v, v]; });
+  const r = lay('Мы в иномирной зоне. Здесь опасно громко говорить.', { w: 200, h: 200, shape: oval }, { max: 60 });
+  const len = r.text.map((t) => t.length);
+  assert.ok(r.text.length >= 4 && !r.over);
+  assert.ok(Math.max(...len.slice(1, -1)) >= Math.max(len[0], len.at(-1)), r.text.join('|'));
+  assert.equal(r.text.join(' '), 'Мы в иномирной зоне. Здесь опасно громко говорить.');
+});
+
+test('короткая реплика не раздувается больше предела, длинная ужимается', () => {
+  const box = { w: 160, h: 90, shape: null };
+  assert.equal(lay('Тсс!', box, { max: 24 }).size, 24);
+  const long = lay('Извините! Я буду осторожнее, обещаю, больше никогда так не сделаю, честное слово!', box, { max: 24 });
+  assert.ok(long.size < 24 && long.size > 8 && !long.over);
+});
+
+test('перенос даёт больший кегль в узком бабле', () => {
+  const box = { w: 80, h: 220, shape: null };
+  const a = lay('Осторожнее, предупреждение!', box, { max: 40 });
+  const b = lay('Осторожнее, предупреждение!', box, { max: 40, soft: 2 });
+  assert.ok(b.size > a.size * 1.15, `${a.size} ${b.size}`);
+  assert.ok(b.text.some((t) => t.endsWith('-')));
+});
+
+test('число строк, свои переносы и слишком большой кегль', () => {
+  const box = { w: 300, h: 200, shape: null };
+  assert.equal(lay('раз два три четыре пять', box, { lines: 3 }).text.length, 3);
+  assert.deepEqual(lay('раз два\nтри', box).text, ['раз два', 'три']);
+  assert.equal(lay('раз два три', { w: 40, h: 20, shape: null }, { size: 50 }).over, true);
+});
+
+test('хвостик бабла не считается местом для текста', () => {
+  const spans = [...Array(20).fill([10, 110]), ...Array(20).fill([50, 60])];
+  const s = shapeOf({ kind: 'bubble', text: [30, 20, 90, 80], area: [0, 0, 120, 160], top: 0, step: 4, spans });
+  assert.equal(Math.round(s.y), 40);
+  assert.equal(Math.round(s.x), 60);
+  assert.ok(s.w <= 100 && s.h <= 80);
+});
+
+test('белое поле страницы над баблом не считается баблом', () => {
+  const spans = [...Array(4).fill([0, 200]), [100, 100], ...Array(30).fill([40, 160]), [100, 100], ...Array(4).fill([0, 200])];
+  const s = shapeOf({ kind: 'bubble', text: [70, 40, 130, 120], area: [0, 0, 200, 160], top: 0, step: 4, spans });
+  assert.ok(s.h > 100 && s.h < 122 && s.w <= 120, JSON.stringify([s.x, s.y, s.w, s.h]));
+});
+
+test('тире не начинает строку', () => {
+  const cut = (t) => atoms(t, (a, b) => b - a, false).map((a) => t.slice(a.from, a.to));
+  assert.deepEqual(cut('Кто может — собирайте раненых'), ['Кто', 'может —', 'собирайте', 'раненых']);
+  assert.deepEqual(cut('— Привет.\n– Да - нет'), ['— Привет.', '– Да -', 'нет']);
+});

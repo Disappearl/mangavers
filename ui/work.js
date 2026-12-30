@@ -1,0 +1,349 @@
+// Действия над страницей: клин, расстановка реплик, правка текста, отмена.
+
+import { S, api, toast, tried, page, texts, selected, styleOf, lookOf, saveTexts, saveChapter, reread, curRow, nextFree, pageNo, plural } from './state.js';
+import { redraw, scene, stale, reveal } from './view.js';
+import { shapeOf } from './fit.js';
+import { newId } from './script.js';
+
+let paintPanels = () => {};
+export const setPanels = (f) => (paintPanels = f);
+export const refresh = (...what) => {
+  paintPanels(...what);
+  redraw();
+};
+
+// ---------- отмена ----------
+
+const hist = new Map();
+const past = (i = S.page) => hist.get(i) || hist.set(i, { undo: [], redo: [] }).get(i);
+export const forgetHistory = () => hist.clear();
+export const canUndo = () => past().undo.length > 0;
+export const canRedo = () => past().redo.length > 0;
+
+const shot = (i = S.page) => ({ texts: JSON.stringify(texts(i)), cur: S.cur, style: S.style });
+function back(i, s) {
+  S.pages[i].texts = JSON.parse(s.texts);
+  S.cur = s.cur;
+  S.style = s.style;
+  S.sel = S.sel.filter((id) => texts(i).some((t) => t.id === id));
+  saveTexts(i);
+  saveChapter();
+  reread();
+}
+
+/** Меняет тексты и запоминает, как было. Одинаковые правки подряд (ползунок, перетаскивание) — один шаг. */
+export function change(f, tag = '') {
+  const i = S.page;
+  const h = past(i);
+  const top = h.undo.at(-1);
+  const same = tag && top?.tag === tag && Date.now() - top.at < 900;
+  const before = same ? top.before : shot(i);
+  const r = f();
+  if (same) {
+    top.after = shot(i);
+    top.at = Date.now();
+  } else h.undo.push({ tag, at: Date.now(), before, after: shot(i), px: false });
+  h.redo = [];
+  if (h.undo.length > 120) h.undo.shift();
+  saveTexts(i);
+  reread();
+  return r;
+}
+
+export const step = tried(async (undo) => {
+  const i = S.page;
+  const h = past(i);
+  const e = (undo ? h.undo : h.redo).pop();
+  if (!e) {
+    // После перезапуска окна история картинки ещё жива в движке.
+    const v = await api(`page/${i}/${undo ? 'undo' : 'redo'}`, 0);
+    if (v) took(v);
+    else toast(undo ? 'Отменять больше нечего' : 'Возвращать нечего');
+    return refresh();
+  }
+  (undo ? h.redo : h.undo).push(e);
+  if (e.before) back(i, undo ? e.before : e.after);
+  refresh('rows', 'look');
+  await e.wait;
+  if (e.px) took(await api(`page/${i}/${undo ? 'undo' : 'redo'}`, 0));
+  refresh('rows', 'look');
+});
+
+/** Движок поправил картинку: обновляем плитки, отметки и миниатюру. */
+export function took(v) {
+  if (!v) return;
+  const p = S.pages[v.page];
+  if (!p || v.rev <= p.rev) return;
+  p.rev = v.rev;
+  p.cleaned = true;
+  for (const r of p.regions) r.cleaned = v.done.includes(r.id);
+  if (v.page === S.page) stale(v.at);
+  paintPanels('strip');
+}
+
+// Правки картинки идут строго по очереди: в том же порядке их будет отменять движок.
+let line = Promise.resolve();
+function px(entry, mark, path, body) {
+  scene.pending.push(mark);
+  redraw();
+  const i = S.page;
+  const run = line.then(async () => {
+    try {
+      const v = await api(`page/${i}/${path}`, body);
+      entry.px = !!v;
+      took(v);
+      // Растр держится, пока не приедут свежие плитки.
+      await new Promise((r) => setTimeout(r, 90));
+    } finally {
+      scene.pending.splice(scene.pending.indexOf(mark), 1);
+      redraw();
+    }
+  });
+  entry.wait = run.catch(() => {});
+  line = entry.wait;
+  return run;
+}
+function remember(entry) {
+  const h = past();
+  h.undo.push(entry);
+  h.redo = [];
+  return entry;
+}
+
+// ---------- клин ----------
+
+export const cleanRegion = tried(async (r, engine = 'auto') => {
+  await px(remember({ px: false }), { page: S.page, region: r }, `clean?engine=${engine}`, [r.id]);
+  refresh();
+});
+export const restoreRegion = tried(async (r) => {
+  await px(remember({ px: false }), { page: S.page, region: r }, 'restore', [r.id]);
+  refresh();
+});
+export const strokeDone = tried(async (s) => {
+  const color = s.tool === 'paint' ? [1, 3, 5].map((k) => parseInt(s.hex.slice(k, k + 2), 16)) : null;
+  await px(remember({ px: false }), { page: S.page, stroke: s }, 'stroke', { tool: s.tool, shape: s.shape === 'brush' ? 'brush' : 'area', r: s.r, points: s.points, color });
+  refresh();
+});
+
+export const detect = tried(async (i = S.page, again = false) => {
+  const p = S.pages[i];
+  if (!p || (p.detected && !again) || p.finding) return;
+  p.finding = true;
+  try {
+    took2(i, await api(`page/${i}/detect${again ? '?again=1' : ''}`, 0));
+  } finally {
+    p.finding = false;
+  }
+});
+export function took2(i, regions) {
+  const p = S.pages[i];
+  if (!p) return;
+  p.regions = regions;
+  p.detected = true;
+  if (i === S.page) refresh('opts', 'hint');
+}
+
+// ---------- расстановка ----------
+
+export const textOf = (r) => texts().find((t) => t.region === r.id);
+
+function put(row, box, region) {
+  const style = row.style ? styleOf(row.style) : styleOf(S.style);
+  const t = { id: newId(), text: row.text, row: row.id, region: region ?? null, style: style.id,
+    // Звук занимает своё место целиком, ограничение кегля речи его не касается.
+    big: page().regions.some((r) => r.id === region && r.kind === 'sfx') || undefined,
+    look: {}, fit: {}, rot: 0, ...box };
+  texts().push(t);
+  return t;
+}
+
+/** Делает строку текущей; её префикс выбирает стиль. */
+export function setCur(id) {
+  S.cur = id ?? null;
+  const r = curRow();
+  if (r) S.style = r.style || S.settings.main || S.settings.styles[0].id;
+  saveChapter();
+  refresh('rows', 'styles', 'look', 'hint');
+}
+
+function advance(row) {
+  reread();
+  const n = nextFree(row.id);
+  setCur(n?.id);
+  if (!n) toast('Все реплики сценария расставлены');
+}
+
+/** Главный жест: щёлкнул по баблу — он очистился, встала текущая реплика, список перешёл к следующей. */
+export const useRegion = tried(async (r, { only = false } = {}) => {
+  const has = textOf(r);
+  if (has && !only) return select([has.id]);
+  const row = only ? null : curRow();
+  if (!row && r.cleaned) {
+    if (!only) toast(S.script.length ? 'Выберите реплику в списке слева' : 'Место уже чистое. Вставьте текст перевода слева, и реплики встанут по щелчку.');
+    return;
+  }
+  const entry = remember({ px: false });
+  if (row) {
+    entry.before = shot();
+    const t = put(row, shapeOf(r), r.id);
+    S.sel = [t.id];
+    advance(row);
+    entry.after = shot();
+    saveTexts();
+    refresh('rows', 'look', 'strip');
+  }
+  if (!r.cleaned) await px(entry, { page: S.page, region: r }, 'clean?engine=auto', [r.id]);
+  refresh();
+});
+
+/** Реплика в рамку, нарисованную рукой. */
+export function useFrame([a, b, c, d]) {
+  const row = curRow();
+  const box = { x: (a + c) / 2, y: (b + d) / 2, w: Math.abs(c - a), h: Math.abs(d - b), shape: null };
+  change(() => {
+    const t = row ? put(row, box) : put({ text: 'Текст', id: null, style: null }, box);
+    S.sel = [t.id];
+  });
+  if (row) {
+    advance(row);
+    past().undo.at(-1).after = shot();
+  }
+  refresh('rows', 'look', 'strip');
+}
+
+/** Раскладывает реплики по всем свободным местам страницы в порядке чтения. */
+export const placeAll = tried(async () => {
+  const i = S.page;
+  await detect(i);
+  const free = S.rows.filter((r) => r.kind === 'line' && r.at === undefined);
+  const paged = S.rows.some((r) => r.kind === 'page');
+  const from = S.rows.findIndex((r) => r.id === S.cur);
+  const rows = paged ? free.filter((r) => r.page === pageNo(i)) : free.filter((r) => S.rows.indexOf(r) >= Math.max(0, from));
+  if (!rows.length) return toast(!S.script.length ? 'Сначала вставьте текст перевода' : paged ? `В сценарии нет свободных реплик для страницы ${pageNo(i)}` : 'Свободных реплик не осталось');
+  const open = page().regions.filter((r) => !textOf(r));
+  // Звуки ложатся на звуки, речь — в баблы и подписи: так одна лишняя строка не сдвинет всю страницу.
+  const loud = (r) => /звук|sfx|sound/i.test(styleOf(r.style)?.name || '');
+  const pairs = [true, false].flatMap((x) => {
+    const line = rows.filter((r) => loud(r) === x);
+    const spot = open.filter((r) => (r.kind === 'sfx') === x);
+    return line.slice(0, spot.length).map((r, k) => [r, spot[k]]);
+  });
+  if (!pairs.length) return toast('На странице нет свободных мест для этих реплик');
+  pairs.sort((a, b) => S.rows.indexOf(a[0]) - S.rows.indexOf(b[0]));
+  const entry = remember({ px: false, before: shot() });
+  for (const [row, spot] of pairs) put(row, shapeOf(spot), spot.id);
+  S.sel = [];
+  advance(pairs.at(-1)[0]);
+  entry.after = shot();
+  saveTexts();
+  refresh('rows', 'look', 'strip');
+  const speech = open.filter((r) => r.kind !== 'sfx').length;
+  const said = rows.filter((r) => !loud(r)).length;
+  if (paged && said !== speech) toast(`Расставлено ${pairs.length}. Реплик на странице ${said}, а мест ${speech}: проверьте порядок.`, { ms: 6500 });
+  else toast(`Расставлено: ${plural(pairs.length, 'реплика', 'реплики', 'реплик')}`);
+  const dirty = pairs.map((p) => p[1]).filter((r) => !r.cleaned);
+  if (dirty.length) {
+    const marks = dirty.slice(1).map((region) => ({ page: i, region }));
+    scene.pending.push(...marks);
+    try {
+      await px(entry, { page: i, region: dirty[0] }, 'clean?engine=auto', dirty.map((r) => r.id));
+    } finally {
+      scene.pending = scene.pending.filter((m) => !marks.includes(m));
+    }
+  }
+  refresh();
+});
+
+// ---------- тексты ----------
+
+export function select(ids) {
+  S.sel = ids;
+  const t = selected()[0];
+  if (t) S.style = t.style;
+  refresh('look', 'styles', 'opts', 'hint');
+}
+export function removeSelected() {
+  if (!S.sel.length) return;
+  change(() => {
+    page().texts = texts().filter((t) => !S.sel.includes(t.id));
+    S.sel = [];
+  });
+  if (!curRow()) setCur(S.rows.find((r) => r.kind === 'line' && r.at === undefined)?.id);
+  refresh('rows', 'look', 'strip', 'opts', 'hint');
+}
+export function duplicate() {
+  const list = selected();
+  if (!list.length) return;
+  change(() => {
+    const copies = list.map((t) => ({ ...structuredClone(t), id: newId(), row: null, region: null, x: t.x + 24, y: t.y + 24 }));
+    texts().push(...copies);
+    S.sel = copies.map((t) => t.id);
+  });
+  refresh('look', 'strip');
+}
+export function nudge(dx, dy) {
+  change(() => selected().forEach((t) => ((t.x += dx), (t.y += dy))), 'nudge');
+  redraw();
+}
+export function editText(value) {
+  change(() => selected().forEach((t) => (t.text = value)), 'text');
+  redraw();
+}
+export function setStyle(id) {
+  S.style = id;
+  const list = selected();
+  if (list.length) {
+    change(() => list.forEach((t) => {
+      t.style = id;
+      t.look = {};
+    }));
+  }
+  reread();
+  refresh('styles', 'look', 'hint', 'rows');
+}
+
+/** Правка вида: у выделенной реплики — своя, без выделения — сам стиль. */
+export function setLook(k, v) {
+  const list = selected();
+  if (list.length) {
+    change(() => list.forEach((t) => {
+      const base = lookOf({ ...t, look: {} });
+      if (base[k] === v) delete t.look[k];
+      else t.look[k] = v;
+    }), `look-${k}`);
+  } else styleOf(S.style).look[k] = v;
+}
+/** Личный вид реплики становится видом стиля: меняются все реплики этого стиля. */
+export function lookToStyle(t) {
+  const s = S.settings.styles.find((x) => x.id === t.style);
+  if (!s) return;
+  s.look = { ...s.look, ...t.look };
+  change(() => selected().forEach((x) => x.style === s.id && (x.look = {})));
+}
+export function setFit(k, v) {
+  const list = selected();
+  if (list.length) change(() => list.forEach((t) => ((t.fit ||= {})[k] = v)), `fit-${k}`);
+  else S.settings.fit[k] = v;
+}
+
+/** Щелчок по уже поставленной реплике в списке: перейти к ней на страницу. */
+export function showPlaced(row, go) {
+  const at = row.at;
+  if (at === undefined) return;
+  if (at !== S.page) go(at);
+  const t = texts().find((x) => x.row === row.id);
+  if (t) {
+    select([t.id]);
+    reveal(t.x, t.y);
+  }
+}
+
+/** Пакетный клин поправил страницу: отменять его можно так же, как свои правки. */
+export function jobStep(v) {
+  const h = past(v.page);
+  h.undo.push({ px: true });
+  h.redo = [];
+  took(v);
+  refresh('hint');
+}
