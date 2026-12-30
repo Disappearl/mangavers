@@ -3,7 +3,7 @@
 import { S, api, toast, tried, page, texts, selected, styleOf, lookOf, saveTexts, saveChapter, reread, curRow, nextFree, pageNo, plural } from './state.js';
 import { redraw, scene, stale, reveal } from './view.js';
 import { shapeOf } from './fit.js';
-import { newId } from './script.js';
+import { newId, halves, glue } from './script.js';
 
 let paintPanels = () => {};
 export const setPanels = (f) => (paintPanels = f);
@@ -60,14 +60,14 @@ export const step = tried(async (undo) => {
     const v = await api(`page/${i}/${undo ? 'undo' : 'redo'}`, 0);
     if (v) took(v);
     else toast(undo ? 'Отменять больше нечего' : 'Возвращать нечего');
-    return refresh();
+    return refresh('hint');
   }
   (undo ? h.redo : h.undo).push(e);
   if (e.before) back(i, undo ? e.before : e.after);
-  refresh('rows', 'look');
+  refresh('rows', 'look', 'hint');
   await e.wait;
   if (e.px) took(await api(`page/${i}/${undo ? 'undo' : 'redo'}`, 0));
-  refresh('rows', 'look');
+  refresh('rows', 'look', 'hint');
 });
 
 /** Движок поправил картинку: обновляем плитки, отметки и миниатюру. */
@@ -163,9 +163,9 @@ export function took2(i, regions) {
 
 export const textOf = (r) => texts().find((t) => t.region === r.id);
 
-function put(row, box, region) {
+function put(row, box, region, text = row.text) {
   const style = row.style ? styleOf(row.style) : styleOf(S.style);
-  const t = { id: newId(), text: row.text, row: row.id, region: region ?? null, style: style.id,
+  const t = { id: newId(), text, row: row.id, region: region ?? null, style: style.id,
     // Звук занимает своё место целиком, ограничение кегля речи его не касается.
     big: page().regions.some((r) => r.id === region && r.kind === 'sfx') || undefined,
     look: {}, fit: {}, rot: 0, ...box };
@@ -264,8 +264,23 @@ export function useFrame([a, b, c, d]) {
   refresh('rows', 'look', 'strip');
 }
 
-/** Раскладывает реплики по всем свободным местам страницы в порядке чтения. */
-export const placeAll = tried(async () => {
+/** Подбор мест по смыслу: движок читает оригинал в баблах и сравнивает с переводом. */
+async function bySense(i, rows, open, loud) {
+  const bits = rows.flatMap((row) => halves(row.text).map((text) => ({ row, text })));
+  S.reading = true;
+  refresh('hint');
+  try {
+    const r = await api(`page/${i}/fit`, { lines: bits.map((b) => ({ text: b.text, loud: loud(b.row) })), spots: open.map((o) => o.id) });
+    return glue(bits, new Map(r.pairs.map(([n, id]) => [n, open.find((o) => o.id === id)])));
+  } finally {
+    S.reading = null;
+    refresh('hint');
+  }
+}
+
+/** Раскладывает реплики по свободным местам страницы: по смыслу или просто в порядке чтения. */
+export const placeAll = tried(async (sense) => {
+  if (S.reading) return;
   const i = S.page;
   await detect(i);
   const free = S.rows.filter((r) => r.kind === 'line' && r.at === undefined);
@@ -276,7 +291,17 @@ export const placeAll = tried(async () => {
   const open = page().regions.filter((r) => !r.off && !textOf(r));
   // Звуки ложатся на звуки, речь — в баблы и подписи: так одна лишняя строка не сдвинет всю страницу.
   const loud = (r) => /звук|sfx|sound/i.test(styleOf(r.style)?.name || '');
-  const pairs = [true, false].flatMap((x) => {
+  let pairs;
+  let left = 0;
+  if (sense && open.length) {
+    // Сценарий без номеров страниц может быть на всю главу, а сюда подходит только ближайшее.
+    const near = paged ? rows : rows.slice(0, open.length + 6);
+    const found = await bySense(i, near, open, loud);
+    if (S.page !== i) return;
+    if (!found.length) return toast(paged ? 'Похоже, реплики под этим номером от другой страницы' : 'Похоже, этот текст от другой страницы', { act: ['Разложить по порядку', () => placeAll(false)], ms: 9000 });
+    left = paged ? near.length - new Set(found.map((f) => f.row)).size : 0;
+    pairs = found.map((f) => [f.row, f.spot, f.text]);
+  } else pairs = [true, false].flatMap((x) => {
     const line = rows.filter((r) => loud(r) === x);
     const spot = open.filter((r) => (r.kind === 'sfx') === x);
     return line.slice(0, spot.length).map((r, k) => [r, spot[k]]);
@@ -284,15 +309,20 @@ export const placeAll = tried(async () => {
   if (!pairs.length) return toast('На странице нет свободных мест для этих реплик');
   pairs.sort((a, b) => S.rows.indexOf(a[0]) - S.rows.indexOf(b[0]));
   const entry = remember({ px: false, before: shot() });
-  for (const [row, spot] of pairs) put(row, shapeOf(spot), spot.id);
+  for (const [row, spot, text] of pairs) put(row, shapeOf(spot), spot.id, text);
   S.sel = [];
   advance(pairs.at(-1)[0]);
+  // Оставшуюся реплику человек поставит сам: она уже выбрана слева.
+  if (left) setCur(rows.find((r) => S.rows.find((x) => x.id === r.id)?.at === undefined)?.id ?? S.cur);
   entry.after = shot();
   saveTexts();
   refresh('rows', 'look', 'strip');
   const speech = open.filter((r) => r.kind !== 'sfx').length;
   const said = rows.filter((r) => !loud(r)).length;
-  if (paged && said !== speech) toast(`Расставлено ${pairs.length}. Реплик на странице ${said}, а мест ${speech}: проверьте порядок.`, { ms: 6500 });
+  const n = new Set(pairs.map((p) => p[0])).size;
+  if (left) toast(`Расставлено по смыслу: ${n}. ${left > 1 ? `Не нашли места: ${left}, первая из них выбрана слева.` : 'Одной места не нашлось, она выбрана слева.'}`, { ms: 7000 });
+  else if (sense) toast(`Расставлено по смыслу: ${plural(n, 'реплика', 'реплики', 'реплик')}`);
+  else if (paged && said !== speech) toast(`Расставлено ${pairs.length}. Реплик на странице ${said}, а мест ${speech}: проверьте порядок.`, { ms: 6500 });
   else toast(`Расставлено: ${plural(pairs.length, 'реплика', 'реплики', 'реплик')}`);
   const dirty = pairs.map((p) => p[1]).filter((r) => !r.cleaned);
   if (dirty.length) {

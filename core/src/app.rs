@@ -3,6 +3,8 @@
 use crate::mask::{polygon, stroke, Mask};
 use crate::models::{Net, SPECS};
 use crate::project::{read_rgb, PageData, PageMeta, Project};
+use crate::read::Reader;
+use crate::sense::{self, Line, Sense, Spot};
 use crate::vision::{self, Kind, Region};
 use crate::{clean, margin, project};
 use anyhow::{anyhow, bail, Result};
@@ -31,6 +33,14 @@ struct Nets {
     used: Option<Instant>,
 }
 
+/// Сети для раскладки по смыслу. Отдельно от клина: он не должен их ждать.
+#[derive(Default)]
+struct Minds {
+    reader: Option<Reader>,
+    sense: Option<Sense>,
+    used: Option<Instant>,
+}
+
 type Slot = Arc<Mutex<Option<PageData>>>;
 
 pub struct App {
@@ -41,6 +51,7 @@ pub struct App {
     saving: Mutex<()>,
     slots: Mutex<HashMap<usize, Slot>>,
     nets: Mutex<Nets>,
+    minds: Mutex<Minds>,
     events: Mutex<(u64, VecDeque<(u64, Value)>)>,
     bell: Condvar,
     stop: AtomicBool,
@@ -89,6 +100,7 @@ impl App {
             saving: Mutex::default(),
             slots: Mutex::default(),
             nets: Mutex::default(),
+            minds: Mutex::default(),
             events: Mutex::default(),
             bell: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -342,6 +354,11 @@ impl App {
                 *n = Nets { cpu: n.cpu, ..Default::default() };
             }
         }
+        if let Ok(mut m) = self.minds.try_lock() {
+            if m.used.is_some_and(|t| t.elapsed() > Duration::from_secs(600)) {
+                *m = Minds::default();
+            }
+        }
     }
 
     // ---------- работа над страницей ----------
@@ -456,6 +473,74 @@ impl App {
     pub fn set_off(&self, i: usize, id: u32, off: bool) -> Result<()> {
         self.with(|p| p.pages[i].regions.iter_mut().filter(|r| r.id == id).for_each(|r| r.off = off))?;
         self.save()
+    }
+
+    /// Подбирает репликам места по смыслу: читает оригинал в баблах и сравнивает с переводом.
+    pub fn fit(&self, i: usize, lines: &[Line], ids: &[u32]) -> Result<Value> {
+        let spots: Vec<Region> = self.detect(i, false)?.into_iter().filter(|r| ids.contains(&r.id)).collect();
+        let unread: Vec<&Region> = spots.iter().filter(|r| r.words.is_none()).collect();
+        let cuts: Vec<(u32, RgbImage)> = if unread.is_empty() {
+            vec![]
+        } else {
+            self.page(i, |d| {
+                let (w, h) = d.orig.dimensions();
+                Ok(unread
+                    .iter()
+                    .map(|r| {
+                        let b = if r.base[2] > r.base[0] { r.base } else { r.text };
+                        let p = (w / 200) as i32;
+                        let (x, y) = ((b[0] - p).max(0) as u32, (b[1] - p).max(0) as u32);
+                        let (x1, y1) = (((b[2] + p).max(1) as u32).min(w), ((b[3] + p).max(1) as u32).min(h));
+                        (r.id, image::imageops::crop_imm(&d.orig, x, y, x1.saturating_sub(x).max(1), y1.saturating_sub(y).max(1)).to_image())
+                    })
+                    .collect())
+            })?
+        };
+        let mut m = lock(&self.minds);
+        m.used = Some(Instant::now());
+        let mut words: HashMap<u32, String> = spots.iter().filter_map(|r| Some((r.id, r.words.clone()?))).collect();
+        if !cuts.is_empty() {
+            if m.reader.is_none() {
+                m.reader = Some(Reader::load()?);
+            }
+            let reader = m.reader.as_mut().expect("только что загружен");
+            for (k, (id, img)) in cuts.iter().enumerate() {
+                self.emit(json!({ "kind": "reading", "page": i, "done": k, "all": cuts.len() }));
+                words.insert(*id, reader.read(img)?);
+            }
+            self.with(|p| {
+                for r in &mut p.pages[i].regions {
+                    if r.words.is_none() {
+                        r.words = words.get(&r.id).cloned();
+                    }
+                }
+            })?;
+            self.save()?;
+        }
+        if m.sense.is_none() {
+            m.sense = Some(Sense::load()?);
+        }
+        let sense = m.sense.as_mut().expect("только что загружена");
+        // Место, где букв не прочлось, ни на что не похоже.
+        let said: Vec<Spot> = spots.iter().map(|r| Spot { text: words[&r.id].clone(), sound: r.kind == Kind::Sfx }).collect();
+        let mut there = Vec::with_capacity(said.len());
+        for s in &said {
+            let t = sense::plain(&s.text);
+            let ways = [Some(t.clone()).filter(|t| !t.is_empty()), sense::calm(&t)];
+            there.push(ways.iter().flatten().map(|t| sense.point(t)).collect::<Result<Vec<_>>>()?);
+        }
+        let (mut near, mut ours) = (Vec::with_capacity(lines.len()), Vec::with_capacity(lines.len()));
+        for l in lines {
+            let here = sense.point(&sense::plain(&l.text))?;
+            near.push(there.iter().map(|w| w.iter().map(|t| t.iter().zip(&here).map(|(a, b)| a * b).sum::<f32>()).fold(0.0, f32::max)).collect::<Vec<f32>>());
+            ours.push(here);
+        }
+        let mid_ours = sense.mid(&lines.iter().map(|l| l.text.as_str()).collect::<String>())?;
+        let mid_there = sense.mid(&said.iter().map(|s| s.text.as_str()).collect::<String>())?;
+        let sure = |l: usize, s: usize| there[s].iter().map(|t| sense::clear(&ours[l], &mid_ours, t, &mid_there)).fold(-1.0, f32::max);
+        let pairs = sense::fit(&near, lines, &said).into_iter().map(|(l, s)| (l, s, sure(l, s))).collect();
+        let pairs: Vec<Value> = sense::sift(pairs, lines.len()).into_iter().map(|(l, s, n)| json!([l, spots[s].id, (n * 100.0).round() as i32])).collect();
+        Ok(json!({ "pairs": pairs, "words": words }))
     }
 
     pub fn clean(&self, i: usize, ids: &[u32], engine: &str, by: &str) -> Result<Value> {

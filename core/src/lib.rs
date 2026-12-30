@@ -6,5 +6,7 @@ pub mod margin;
 pub mod mask;
 pub mod models;
 pub mod project;
+pub mod read;
+pub mod sense;
 pub mod update;
 pub mod vision;

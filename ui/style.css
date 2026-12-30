@@ -271,6 +271,8 @@ input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height:
 
 @media (max-width: 1180px) {
   #work { grid-template-columns: 252px minmax(0, 1fr) 262px; }
+  #script .tight { gap: 6px; }
+  #script .btn { padding: 0 4px; font-size: 13px; }
   #load, #batch, #save { width: 118px; }
   .f { grid-template-columns: 74px minmax(0, 1fr) 48px; }
   .f.wide { grid-template-columns: 74px minmax(0, 1fr); }

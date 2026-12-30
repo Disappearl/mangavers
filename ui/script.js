@@ -53,6 +53,26 @@ export function parse(rows, { styles = [], folders = [], ignore = ['##'], tags =
   });
 }
 
+/** «Раз / два» — одна реплика на двух соседних баблах. */
+export const halves = (text) => text.split(/\s+\/\s+/).map((s) => s.trim()).filter(Boolean);
+
+/**
+ * Собирает найденные места в готовые тексты. bits: [{row, text}] подряд, spots: Map номер куска → место.
+ * Кусок без своего места остаётся с соседом из той же реплики; реплика, у которой мест нет совсем, не ставится.
+ */
+export function glue(bits, spots) {
+  const out = [];
+  let wait = [];
+  bits.forEach((b, n) => {
+    if (n && bits[n - 1].row !== b.row) wait = [];
+    const last = out.at(-1);
+    if (spots.has(n)) out.push({ row: b.row, text: [...wait.splice(0), b.text].join(' '), spot: spots.get(n) });
+    else if (last?.row === b.row) last.text += ` ${b.text}`;
+    else wait.push(b.text);
+  });
+  return out;
+}
+
 let seed = 0;
 export const newId = () => `${Date.now().toString(36)}${(seed++).toString(36)}`;
 

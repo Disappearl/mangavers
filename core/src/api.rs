@@ -176,7 +176,7 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
             json!(true)
         }
         (true, ["models"]) => {
-            update::fetch_models(app)?;
+            update::fetch_models(app, q.json::<Value>()? == json!(true))?;
             update::models()
         }
         (true, ["switch"]) => {
@@ -228,6 +228,15 @@ fn page(app: &Arc<App>, q: &Req, post: bool, i: usize, act: &str) -> Result<Res>
             let v: Value = q.json()?;
             app.set_off(i, v["id"].as_u64().unwrap_or(0) as u32, v["off"].as_bool().unwrap_or(false))?;
             json!(true)
+        }
+        (true, "fit") => {
+            #[derive(serde::Deserialize)]
+            struct Wish {
+                lines: Vec<crate::sense::Line>,
+                spots: Vec<u32>,
+            }
+            let a: Wish = q.json()?;
+            app.fit(i, &a.lines, &a.spots)?
         }
         (true, "saved") => {
             // Каким страница ушла в файл: окно сверяет с этим, есть ли что терять при закрытии.

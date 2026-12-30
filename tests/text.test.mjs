@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parse, reconcile, markup } from '../ui/script.js';
+import { parse, reconcile, markup, halves, glue } from '../ui/script.js';
 import { atoms, breaks, fit, shapeOf, widthIn } from '../ui/fit.js';
 
 const rows = (t) => t.split('\n').map((raw, i) => ({ id: `r${i}`, raw }));
@@ -115,4 +115,15 @@ test('тире не начинает строку', () => {
   const cut = (t) => atoms(t, (a, b) => b - a, false).map((a) => t.slice(a.from, a.to));
   assert.deepEqual(cut('Кто может — собирайте раненых'), ['Кто', 'может —', 'собирайте', 'раненых']);
   assert.deepEqual(cut('— Привет.\n– Да - нет'), ['— Привет.', '– Да -', 'нет']);
+});
+
+test('реплика на два бабла делится, а кусок без места остаётся с соседом', () => {
+  assert.deepEqual(halves('Как только он будет у меня, / Никто мне не указ!'), ['Как только он будет у меня,', 'Никто мне не указ!']);
+  assert.deepEqual(halves('24/7 и/или так'), ['24/7 и/или так']);
+  const [a, b, c] = ['a', 'b', 'c'];
+  const bits = [{ row: a, text: '1' }, { row: a, text: '2' }, { row: b, text: '3' }, { row: b, text: '4' }, { row: c, text: '5' }];
+  assert.deepEqual(glue(bits, new Map([[0, 'x'], [1, 'y'], [3, 'z']])), [
+    { row: a, text: '1', spot: 'x' }, { row: a, text: '2', spot: 'y' }, { row: b, text: '3 4', spot: 'z' },
+  ]);
+  assert.deepEqual(glue(bits.slice(0, 2), new Map([[0, 'x']])), [{ row: a, text: '1 2', spot: 'x' }]);
 });

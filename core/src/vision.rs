@@ -45,6 +45,9 @@ pub struct Region {
     /// Место отключено: реплики сюда не ставятся.
     #[serde(default)]
     pub off: bool,
+    /// Что написано на этом месте в оригинале. None — ещё не читали.
+    #[serde(default)]
+    pub words: Option<String>,
 }
 
 pub fn chw(img: &RgbImage) -> Array4<f32> {

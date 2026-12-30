@@ -2,7 +2,7 @@
 //! при неудаче — на процессоре.
 
 use anyhow::{anyhow, Result};
-use ndarray::{Array2, Array3, Array4, Ix2, Ix3, Ix4};
+use ndarray::{Array2, Array3, Array4, ArrayD, Ix2, Ix3, Ix4};
 use ort::{
     environment::Environment,
     ep,
@@ -20,9 +20,11 @@ pub struct Spec {
     pub size: u64,
     pub sha256: &'static str,
     pub source: &'static str,
+    /// Нужна только для раскладки по смыслу: качается, когда человек её включит.
+    pub extra: bool,
 }
 
-pub const SPECS: [Spec; 3] = [
+pub const SPECS: [Spec; 9] = [
     Spec {
         file: "lama.onnx",
         title: "LaMa для манги",
@@ -30,6 +32,7 @@ pub const SPECS: [Spec; 3] = [
         size: 206_291_843,
         sha256: "de31ffa5ba26916b8ea35319f6c12151ff9654d4261bccf0583a69bb095315f9",
         source: "AnimeMangaInpainting (dreMaz), MIT; ONNX — ogkalu, Apache-2.0",
+        extra: false,
     },
     Spec {
         file: "detector.onnx",
@@ -38,6 +41,7 @@ pub const SPECS: [Spec; 3] = [
         size: 168_481_531,
         sha256: "065744e91c0594ad8663aa8b870ce3fb27222942eded5a3cc388ce23421bd195",
         source: "comic-text-and-bubble-detector (ogkalu), Apache-2.0",
+        extra: false,
     },
     Spec {
         file: "letters.onnx",
@@ -46,6 +50,61 @@ pub const SPECS: [Spec; 3] = [
         size: 94_669_756,
         sha256: "1a86ace74961413cbd650002e7bb4dcec4980ffa21b2f19b86933372071d718f",
         source: "comic-text-detector (dmMaze), GPL-3.0",
+        extra: false,
+    },
+    Spec {
+        file: "read-eyes.onnx",
+        title: "Чтение баблов",
+        url: "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/b9868433dbda3ed9ba1357d008599ff4ada873d5/onnx/vision_int4.onnx",
+        size: 52_293_486,
+        sha256: "1967ecef502e4c1e1e7c512ea0a2e06396b39ded87a8a9cc77bd7db2e981a361",
+        source: "Baberu OCR (genshiai-daichi), Apache-2.0",
+        extra: true,
+    },
+    Spec {
+        file: "read-first.onnx",
+        title: "Чтение баблов",
+        url: "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/b9868433dbda3ed9ba1357d008599ff4ada873d5/onnx/decoder_prefill_int8.onnx",
+        size: 35_133_596,
+        sha256: "187a59cb61d3870f1f97c9eb027eb34ff19d023fba801cda113a13870be0b724",
+        source: "Baberu OCR (genshiai-daichi), Apache-2.0",
+        extra: true,
+    },
+    Spec {
+        file: "read-next.onnx",
+        title: "Чтение баблов",
+        url: "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/b9868433dbda3ed9ba1357d008599ff4ada873d5/onnx/decoder_step_int8.onnx",
+        size: 34_715_466,
+        sha256: "46640b0b3db77f0f0eef660bbe5dc9126a5e0fb49eb2786b2edba7b0371d9769",
+        source: "Baberu OCR (genshiai-daichi), Apache-2.0",
+        extra: true,
+    },
+    Spec {
+        file: "read-chars.json",
+        title: "Чтение баблов",
+        url: "https://huggingface.co/genshiai-daichi/baberu-ocr/resolve/b9868433dbda3ed9ba1357d008599ff4ada873d5/tokenizer/vocab.json",
+        size: 130_761,
+        sha256: "681de4eb83154a397af49e2ddae4705041b12a22e16fe00860b829e889e5f47c",
+        source: "Baberu OCR (genshiai-daichi), Apache-2.0",
+        extra: true,
+    },
+    Spec {
+        file: "sense.onnx",
+        title: "Сверка смысла",
+        url: "https://huggingface.co/Xenova/LaBSE/resolve/147002d501fc76ecd313c631999ea796520fea74/onnx/model_quantized.onnx",
+        size: 471_527_949,
+        sha256: "2d209704455c8e5718dbef9c46ca22c823eb35256b74b4122d90845310c7ef82",
+        source: "LaBSE (Google), Apache-2.0; ONNX — Xenova",
+        extra: true,
+    },
+    Spec {
+        file: "sense-words.txt",
+        title: "Сверка смысла",
+        url: "https://huggingface.co/Xenova/LaBSE/resolve/147002d501fc76ecd313c631999ea796520fea74/vocab.txt",
+        size: 5_220_781,
+        sha256: "7453247caa2cf23116c1da332bec0cc1c9ef896b7803591a62ad2007b7a33c33",
+        source: "LaBSE (Google), Apache-2.0; ONNX — Xenova",
+        extra: true,
     },
 ];
 
@@ -73,6 +132,12 @@ fn env() -> Result<&'static Environment> {
         .with_telemetry(false)
         .build()?;
     Ok(ENV.get_or_init(|| e))
+}
+
+/// Вход сети: дробные числа или номера.
+pub enum Feed {
+    F(ArrayD<f32>),
+    I(ArrayD<i64>),
 }
 
 pub struct Net {
@@ -108,6 +173,20 @@ impl Net {
             b = b.with_execution_providers([dml.build().error_on_failure()]).map_err(err)?;
         }
         Ok(Net { session: b.commit_from_file(path)?, gpu })
+    }
+
+    /// Любая сеть: именованные входы, все выходы дробными числами по порядку.
+    pub fn run(&mut self, feed: Vec<(String, Feed)>) -> Result<Vec<ArrayD<f32>>> {
+        let mut inputs: Vec<(String, ort::value::DynValue)> = Vec::with_capacity(feed.len());
+        for (name, v) in feed {
+            let v = match v {
+                Feed::F(a) => Tensor::from_array(a)?.into_dyn(),
+                Feed::I(a) => Tensor::from_array(a)?.into_dyn(),
+            };
+            inputs.push((name, v));
+        }
+        let out = self.session.run(inputs)?;
+        (0..out.len()).map(|i| Ok(out[i].try_extract_array::<f32>()?.to_owned())).collect()
     }
 
     /// LaMa: картинка 0..1 и маска 0/1, стороны кратны 8.

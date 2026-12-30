@@ -99,7 +99,7 @@ function startScreen() {
   for (const k of ['work', 'acts', 'chapter']) el[k].hidden = true;
   el.start.hidden = false;
   document.title = 'Чистовик';
-  const lack = info.models.filter((m) => !m.ok);
+  const lack = info.models.filter((m) => !m.ok && !m.extra);
   const mb = Math.round(lack.reduce((s, m) => s + m.size, 0) / 1e6);
   const get = h('button.btn', { onclick: tried(async () => {
     get.disabled = true;
@@ -478,7 +478,10 @@ $('#edit').onclick = () => {
   showEditor(el.raw.hidden);
 };
 $('#paste').onclick = pasteScript;
-$('#auto-place').onclick = () => W.placeAll();
+$('#auto-place').onclick = tried(async () => {
+  const how = await placeHow();
+  if (how !== null) await W.placeAll(how);
+});
 
 // ---------- низ: загрузить, автоклин, сохранить ----------
 
@@ -619,24 +622,69 @@ function print(i) {
 }
 const unsaved = () => S.pages.map((_, i) => i).filter((i) => (S.pages[i].cleaned || texts(i).length) && S.pages[i].saved !== print(i));
 
+/** Вопрос с кнопками; Esc и крестик — последний ответ. */
+function ask(title, lines, answers) {
+  const box = $('#sure');
+  return new Promise((done) => {
+    box.replaceChildren(h('h2', title), ...lines.map((t) => h('p', t)),
+      h('div.tight', answers.map(([v, text], n) => h('button', { className: n ? 'btn quiet' : 'btn', onclick: () => box.close(v) }, text))));
+    box.returnValue = answers.at(-1)[0];
+    box.onclose = () => done(box.returnValue);
+    box.showModal();
+  });
+}
+
 /** Можно ли уходить из главы. Спрашивает, если на страницах есть работа, которой нет в файлах. */
 async function mayLeave() {
   const list = S.chapter ? unsaved() : [];
   if (!list.length) return true;
   const names = list.slice(0, 6).map((i) => S.pages[i].name).join(', ') + (list.length > 6 ? ` и ещё ${list.length - 6}` : '');
-  const box = $('#sure');
-  const say = await new Promise((done) => {
-    const b = (text, v, cls = 'btn quiet') => h('button', { className: cls, onclick: () => box.close(v) }, text);
-    box.replaceChildren(h('h2', 'Вы уверены?'),
-      h('p', list.length === 1 ? `Страница ${names} не сохранена в файл.` : `Не сохранены в файлы ${plural(list.length, 'страница', 'страницы', 'страниц')}: ${names}.`),
-      h('p', 'Клин и текст останутся в «Недавних главах», но готовых картинок не будет.'),
-      h('div.tight', b('Сохранить и закрыть', 'save', 'btn'), b('Закрыть без сохранения', 'drop'), b('Остаться', 'stay')));
-    box.returnValue = 'stay';
-    box.onclose = () => done(box.returnValue);
-    box.showModal();
-  });
+  const say = await ask('Вы уверены?', [
+    list.length === 1 ? `Страница ${names} не сохранена в файл.` : `Не сохранены в файлы ${plural(list.length, 'страница', 'страницы', 'страниц')}: ${names}.`,
+    'Клин и текст останутся в «Недавних главах», но готовых картинок не будет.',
+  ], [['save', 'Сохранить и закрыть'], ['drop', 'Закрыть без сохранения'], ['stay', 'Остаться']]);
   return say === 'drop' || (say === 'save' && (await saveAll(outDir(), list)) === true);
 }
+
+// ---------- раскладка по смыслу ----------
+
+const noSense = () => info.models.filter((m) => m.extra && !m.ok);
+/** Как раскладывать: true — по смыслу, false — по порядку, null — пока никак. */
+async function placeHow() {
+  const lack = noSense();
+  if (S.settings.sense === false) return false;
+  if (!lack.length) return true;
+  if (fetching) return toast('Модели ещё скачиваются, ход виден вверху'), null;
+  const mb = Math.round(lack.reduce((s, m) => s + m.size, 0) / 1e6);
+  const say = await ask('Раскладывать по смыслу?', [
+    'Программа прочитает текст в баблах и поставит каждую реплику туда, куда она подходит. Реклама и лишние места останутся пустыми. Понимает японский, английский и китайский.',
+    `Нужно один раз скачать модели, ${mb} МБ. Потом всё работает без интернета.`,
+  ], [['get', 'Скачать'], ['order', 'Раскладывать по порядку'], ['no', 'Отмена']]);
+  if (say === 'order') {
+    S.settings.sense = false;
+    saveSettings();
+    return false;
+  }
+  if (say === 'get') getSense();
+  return null;
+}
+const getSense = tried(async () => {
+  if (fetching) return;
+  fetching = true;
+  try {
+    updateButton('Скачиваю модели…', { busy: true });
+    info.models = await api('models', true);
+    S.settings.sense = true;
+    saveSettings();
+    toast('Модели скачаны, можно раскладывать по смыслу', { act: ['Разложить', () => S.chapter && W.placeAll(true)], ms: 12000 });
+  } finally {
+    fetching = false;
+    if (!hopping) calmUpdate();
+  }
+});
+
+// ---------- закрытие ----------
+
 let leaving = false;
 async function closing(go) {
   if (leaving === 'sure') return go();
@@ -679,9 +727,18 @@ $('#settings').onclick = (e) => {
     const t = h('input.txt', { value: g[k].join(' '), 'aria-label': label, onchange: () => ((g[k] = t.value.split(/\s+/).filter(Boolean)), saveSettings(), reread(), paint('rows')) });
     return h('div', h('p', label), t);
   };
+  const sense = h('input', { type: 'checkbox', checked: g.sense !== false && !noSense().length, onchange: () => {
+    g.sense = sense.checked;
+    saveSettings();
+    if (sense.checked && noSense().length) {
+      closePop();
+      placeHow();
+    }
+  } });
   openPop(at, h('div.form', h('h2', 'Сценарий'), line('Строки с таким началом — заметки', 'ignore'), line('Эти метки вырезать из реплик', 'tags'),
+    h('h2', 'Раскладка'), h('label.check', sense, 'Ставить реплики по смыслу, а не по порядку'),
     h('h2', 'Программа'), h('p', `Версия ${info.version}. Считает ${S.gpu === false ? 'на процессоре, медленнее обычного' : 'на видеокарте'}.`),
-    h('p', ...info.models.map((m) => [`${m.title}: ${m.source}`, h('br')]).flat(), 'Правила сценария: TyperTools, © 2017 Swirt, MIT')));
+    h('p', ...[...new Set(info.models.map((m) => `${m.title}: ${m.source}`))].flatMap((t) => [t, h('br')]), 'Правила сценария: TyperTools, © 2017 Swirt, MIT')));
 };
 
 // ---------- обновление и события движка ----------
@@ -710,9 +767,10 @@ el.update.onclick = tried(async () => {
   try {
     updateButton('Проверяю…', { calm: true, busy: true });
     const u = await api('update');
-    if (info.models.some((m) => !m.ok)) {
+    const extra = S.settings.sense === true;
+    if (info.models.some((m) => !m.ok && (extra || !m.extra))) {
       updateButton('Скачиваю модели…', { busy: true });
-      info.models = await api('models', 0);
+      info.models = await api('models', extra);
     }
     if (!u?.fresh) return toast(u ? `У вас последняя версия, ${info.version}` : 'На GitHub пока нет ни одного выпуска');
     updateButton('Скачиваю…', { busy: true });
@@ -762,6 +820,10 @@ function event(v) {
     return;
   }
   if (!S.chapter) return;
+  if (v.kind === 'reading') {
+    if (S.reading) S.reading = `${v.done + 1} из ${v.all}`;
+    return paint('hint');
+  }
   if (v.kind === 'regions') return W.took2(v.page, v.regions);
   if (v.kind === 'paint' && v.by === 'job') {
     W.jobStep(v);

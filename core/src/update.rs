@@ -182,14 +182,14 @@ pub fn models() -> Value {
         .iter()
         .map(|s| {
             let ok = std::fs::metadata(dir.join(s.file)).is_ok_and(|m| m.len() == s.size);
-            json!({ "file": s.file, "title": s.title, "size": s.size, "source": s.source, "ok": ok })
+            json!({ "file": s.file, "title": s.title, "size": s.size, "source": s.source, "extra": s.extra, "ok": ok })
         })
         .collect()
 }
 
-pub fn fetch_models(app: &App) -> Result<()> {
+pub fn fetch_models(app: &App, extra: bool) -> Result<()> {
     let dir = near_exe("models");
-    for s in &SPECS {
+    for s in SPECS.iter().filter(|s| extra || !s.extra) {
         if !std::fs::metadata(dir.join(s.file)).is_ok_and(|m| m.len() == s.size) {
             fetch(s.url, &dir.join(s.file), s.size, s.sha256, |k| app.emit(json!({ "kind": "download", "what": s.title, "share": k })))?;
         }

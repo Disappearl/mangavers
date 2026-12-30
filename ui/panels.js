@@ -552,6 +552,7 @@ function paintHint() {
   const q = (t) => h('q', t.length > 46 ? `${t.slice(0, 44).trim()}…` : t);
   let out = [];
   if (S.compare) out = ['Это оригинал'];
+  else if (S.reading) out = [typeof S.reading === 'string' ? `Читаю баблы: ${S.reading}` : 'Подбираю места по смыслу…'];
   else if (S.tool === 'type') {
     if (S.sel.length > 1) out = ['Стрелки двигают, Delete убирает'];
     else if (S.sel.length) out = ['Тяните текст или углы рамки. Двойной щелчок — править слова, Delete — убрать'];

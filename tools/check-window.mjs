@@ -83,6 +83,8 @@ ok('глава открылась брошенной папкой', await until(
 await js("(() => { document.querySelector('#edit').click(); document.querySelector('#raw').value = 'Первая реплика\\nВторая реплика'; document.querySelector('#edit').click(); return 1 })()");
 await until(() => js("fetch('/api/state').then(r => r.json()).then(s => s.chapter.pages[0].detected)"));
 await js("(document.querySelector('#auto-place').click(), 1)");
+// Проверочные строки к странице не относятся, поэтому раскладываем по порядку: кнопкой в вопросе о моделях или в сообщении.
+await until(async () => (await js("(() => { const b = [...document.querySelectorAll('#sure[open] button, #toasts button')].find((x) => x.textContent.includes('по порядку')); b?.click(); return !!b })()")) || (await state())?.texts === 2, 12000);
 await until(async () => (await state())?.texts === 2);
 const one = await state();
 ok('реплики расставлены', one.texts === 2);
@@ -106,12 +108,13 @@ if (release) {
   ok('скачано, подпись сошлась, программа перешла', done?.id === one.id && done?.texts === 2, `${Date.now() - from} мс, стало ${done?.v}`);
   await quit();
   await until(() => ended, 12000);
-  github?.close();
+  if (github) github.close();
   console.log(bad ? `Не прошло: ${bad}` : 'Всё прошло');
   process.exit(bad ? 1 : 0);
 }
 
-const versions = ['0.1.0', '0.1.1'];
+// Другие версии стенда: VERSIONS=0.2.0,0.1.2 — с какой начали и на какую перейти.
+const versions = (process.env.VERSIONS || '0.1.0,0.1.1').split(',');
 let t = Date.now();
 writeFileSync(current, versions[1]);
 const two = await until(async () => { const s = await state(); return s?.v === versions[1] && s.id && s; }, 20000);
