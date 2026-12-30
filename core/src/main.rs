@@ -41,6 +41,7 @@ fn main() -> anyhow::Result<()> {
         }
     };
     say(json!({ "port": port, "token": token, "version": update::VERSION }));
+    update::refresh_shell();
 
     if !dev {
         // Окно закрылось — труба оборвалась.
@@ -123,6 +124,7 @@ fn answer(app: &Arc<App>, gate: &Gate, mut q: tiny_http::Request) {
             match ask {
                 Ask::Switch(back) => say(json!({ "do": "switch", "back": back })),
                 Ask::Bye => say(json!({ "do": "bye" })),
+                Ask::Asking => say(json!({ "do": "asking" })),
                 Ask::Nothing => {}
             }
         }

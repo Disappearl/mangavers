@@ -39,6 +39,12 @@ pub struct Region {
     pub spans: Vec<[i32; 2]>,
     #[serde(default)]
     pub cleaned: bool,
+    /// Надпись на поле листа: реклама, номер страницы. None — ещё не смотрели.
+    #[serde(default)]
+    pub margin: Option<bool>,
+    /// Место отключено: реплики сюда не ставятся.
+    #[serde(default)]
+    pub off: bool,
 }
 
 pub fn chw(img: &RgbImage) -> Array4<f32> {
@@ -219,7 +225,7 @@ pub fn regions(img: &RgbImage, found: &[Found], map: &GrayImage) -> Vec<Region> 
 
 fn region(id: u32, kind: Kind, a: [f32; 4], t: [f32; 4], score: f32) -> Region {
     let int = |b: [f32; 4]| [b[0].floor() as i32, b[1].floor() as i32, b[2].ceil() as i32, b[3].ceil() as i32];
-    Region { id, kind, area: int(a), text: int(t), base: int(t), score, flat: false, fill: [255; 3], top: 0, step: 1, spans: vec![], cleaned: false }
+    Region { id, kind, area: int(a), text: int(t), base: int(t), score, flat: false, fill: [255; 3], top: 0, step: 1, spans: vec![], ..Default::default() }
 }
 
 /// Порядок чтения: ряды сверху вниз, в ряду справа налево (манга) или слева направо.

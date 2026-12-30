@@ -4,7 +4,7 @@ use crate::mask::{polygon, stroke, Mask};
 use crate::models::{Net, SPECS};
 use crate::project::{read_rgb, PageData, PageMeta, Project};
 use crate::vision::{self, Kind, Region};
-use crate::{clean, project};
+use crate::{clean, margin, project};
 use anyhow::{anyhow, bail, Result};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ImageEncoder, RgbImage};
@@ -56,7 +56,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Мазок из окна.
 #[derive(Deserialize)]
 pub struct Stroke {
-    /// auto — сам выберет заливку или LaMa; lama; fill; paint — цветом; restore — вернуть оригинал.
+    /// auto — сам выберет заливку или LaMa; letters — внутри контура только буквы; lama; fill; paint — цветом; restore — вернуть оригинал.
     pub tool: String,
     /// brush — кисть, area — замкнутый контур.
     pub shape: String,
@@ -348,10 +348,26 @@ impl App {
 
     pub fn detect(&self, i: usize, again: bool) -> Result<Vec<Region>> {
         let meta = self.meta(i)?;
-        if meta.detected && !again {
-            return Ok(meta.regions);
-        }
         let rtl = self.with(|p| p.rtl)?;
+        if meta.detected && !again {
+            let mut seen = meta.regions;
+            if seen.iter().all(|r| r.margin.is_some()) {
+                return Ok(seen);
+            }
+            // Главу начали в версии, которая полей ещё не знала.
+            let img = self.page(i, |d| Ok(d.orig.clone()))?;
+            margin::mark(&img, rtl, &mut seen);
+            let regions = self.with(|p| {
+                for r in &mut p.pages[i].regions {
+                    if let Some(s) = seen.iter().find(|s| s.id == r.id && r.margin.is_none()) {
+                        (r.margin, r.off) = (s.margin, s.off);
+                    }
+                }
+                p.pages[i].regions.clone()
+            })?;
+            self.save()?;
+            return Ok(regions);
+        }
         let map_file = self.with(|p| p.map_file(&self.data, i))?;
         // Копия страницы: пока сеть думает, окно должно свободно её показывать.
         let img = self.page(i, |d| Ok(d.orig.clone()))?;
@@ -361,6 +377,7 @@ impl App {
         })?;
         let mut regions = vision::regions(&img, &found, &map);
         vision::sort_reading(&mut regions, rtl);
+        margin::mark(&img, rtl, &mut regions);
         if let Some(dir) = map_file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -435,6 +452,12 @@ impl App {
         Ok(v)
     }
 
+    /// Включает или отключает место для реплик.
+    pub fn set_off(&self, i: usize, id: u32, off: bool) -> Result<()> {
+        self.with(|p| p.pages[i].regions.iter_mut().filter(|r| r.id == id).for_each(|r| r.off = off))?;
+        self.save()
+    }
+
     pub fn clean(&self, i: usize, ids: &[u32], engine: &str, by: &str) -> Result<Value> {
         let all = self.meta(i)?.regions;
         let list: Vec<Region> = all.iter().filter(|r| ids.contains(&r.id)).cloned().collect();
@@ -443,8 +466,13 @@ impl App {
             let map = d.map.as_ref().expect("карта букв загружена");
             let mut flat: Vec<(Mask, [u8; 3])> = vec![];
             let mut hard: Vec<Mask> = vec![];
+            let edge = if engine != "lama" && list.iter().any(|r| r.margin == Some(true)) { margin::look(&d.orig) } else { None };
             for r in &list {
                 let m = clean::wipe_mask(&d.orig, map, r, &all, 0);
+                if let Some(e) = edge.as_ref().filter(|_| r.margin == Some(true)) {
+                    flat.extend([e.spare(m), e.junk(r)].into_iter().filter(|m| !m.is_empty()).map(|m| (m, e.paper)));
+                    continue;
+                }
                 if m.is_empty() {
                     continue;
                 }
@@ -459,22 +487,25 @@ impl App {
                 self.mark(i, &marks)?;
                 return Ok(Value::Null);
             };
-            self.edit(i, d, b, &marks, by, |d| {
-                for (m, c) in &flat {
-                    clean::fill(&mut d.img, m, *c);
-                }
-                if let Some(b) = hard.iter().filter_map(Mask::bbox).reduce(union) {
-                    // Все сложные места разом, чтобы сеть не приняла соседние буквы за рисунок.
-                    let mut hole = Mask::new(b[0], b[1], (b[2] - b[0]) as usize, (b[3] - b[1]) as usize);
-                    for m in &hard {
-                        hole.or(m);
-                    }
-                    self.nets(|n| clean::inpaint(lama(n)?, &mut d.img, &hole))?;
-                    clean::settle(&mut d.img, &hole, &all);
-                }
-                Ok(())
-            })
+            self.edit(i, d, b, &marks, by, |d| self.wipe(d, &flat, &hard, &all))
         })
+    }
+
+    /// Ровные места закрашивает фоном, остальные отдаёт LaMa.
+    fn wipe(&self, d: &mut PageData, flat: &[(Mask, [u8; 3])], hard: &[Mask], all: &[Region]) -> Result<()> {
+        for (m, c) in flat {
+            clean::fill(&mut d.img, m, *c);
+        }
+        if let Some(b) = hard.iter().filter_map(Mask::bbox).reduce(union) {
+            // Все сложные места разом, чтобы сеть не приняла соседние буквы за рисунок.
+            let mut hole = Mask::new(b[0], b[1], (b[2] - b[0]) as usize, (b[3] - b[1]) as usize);
+            for m in hard {
+                hole.or(m);
+            }
+            self.nets(|n| clean::inpaint(lama(n)?, &mut d.img, &hole))?;
+            clean::settle(&mut d.img, &hole, all);
+        }
+        Ok(())
     }
 
     /// Возвращает оригинал в выбранных местах.
@@ -510,7 +541,18 @@ impl App {
             let near = self.meta(i)?.regions;
             let m = if s.shape == "brush" { stroke(&s.points, s.r.clamp(0.5, 600.0), w, h) } else { polygon(&s.points, w, h) };
             let Some(b) = m.bbox() else { return Ok(Value::Null) };
-            self.edit(i, d, b, &[], "hand", |d| {
+            let only_letters = s.tool == "letters";
+            if only_letters {
+                self.need_map(i, d)?;
+                let (flat, hard) = letters_inside(d, b, &near);
+                if flat.iter().map(|f| &f.0).chain(&hard).any(|m| !m.is_empty()) {
+                    // Место, чей текст целиком попал в рамку, больше чистить не нужно.
+                    let inside = |t: [i32; 4]| t[0] >= b[0] - 4 && t[1] >= b[1] - 4 && t[2] <= b[2] + 4 && t[3] <= b[3] + 4;
+                    let marks: Vec<(u32, bool)> = near.iter().filter(|r| inside(r.text)).map(|r| (r.id, true)).collect();
+                    return self.edit(i, d, b, &marks, "hand", |d| self.wipe(d, &flat, &hard, &near));
+                }
+            }
+            let done = self.edit(i, d, b, &[], "hand", |d| {
                 match s.tool.as_str() {
                     "restore" => {
                         for y in b[1]..b[3] {
@@ -533,6 +575,10 @@ impl App {
                     }
                 }
                 Ok(())
+            });
+            done.map(|mut v| {
+                v["whole"] = json!(only_letters);
+                v
             })
         })
     }
@@ -693,6 +739,33 @@ fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
+/// Буквы внутри рамки `b`: на ровном фоне — с его цветом, остальные — для LaMa. За рамку маски не выходят.
+fn letters_inside(d: &PageData, b: [i32; 4], all: &[Region]) -> (Vec<(Mask, [u8; 3])>, Vec<Mask>) {
+    let map = d.map.as_ref().expect("карта букв загружена");
+    let (mut flat, mut hard) = (vec![], vec![]);
+    let mut add = |m: Mask, r: &Region| {
+        if !m.is_empty() {
+            if r.flat { flat.push((m, r.fill)) } else { hard.push(m) }
+        }
+    };
+    let ours: Vec<&Region> = all.iter().filter(|r| r.text[0] < b[2] && r.text[2] > b[0] && r.text[1] < b[3] && r.text[3] > b[1]).collect();
+    let mut rest = vision::letters_in(map, b.map(|v| v as f32), 76);
+    for r in ours {
+        add(clean::wipe_inside(&d.orig, map, r, all, b), r);
+        rest.cut(r.text);
+    }
+    // Буквы, которых нет ни в одном найденном месте.
+    if let Some(t) = rest.bbox().filter(|_| rest.count() > 12) {
+        let mut r = Region { id: u32::MAX, kind: Kind::Free, area: b, text: t, base: t, ..Default::default() };
+        clean::study(&d.orig, map, &mut r);
+        if !r.flat {
+            r.kind = Kind::Sfx;
+        }
+        add(clean::wipe_inside(&d.orig, map, &r, all, b), &r);
+    }
+    (flat, hard)
+}
+
 fn png(img: &RgbImage, out: &mut Vec<u8>) -> Result<()> {
     let e = PngEncoder::new_with_quality(out, CompressionType::Fast, FilterType::Up);
     e.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)?;
@@ -805,6 +878,32 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let last = App::new(root.join("data"), root.join("ui"), root.join("fonts"));
         assert!(!last.reopen(&id).unwrap().pages[0].cleaned);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_area_loses_its_letters_and_keeps_the_drawing() {
+        let (app, root) = fixture("area");
+        let ink = |img: &mut RgbImage, b: [u32; 4]| (b[1]..b[3]).for_each(|y| (b[0]..b[2]).for_each(|x| img.put_pixel(x, y, image::Rgb([0; 3]))));
+        let (letter, line, far) = ([40, 30, 45, 50], [25, 85, 75, 87], [40, 115, 45, 125]);
+        app.page(0, |d| {
+            let mut map = image::GrayImage::new(100, 140);
+            for b in [letter, far] {
+                ink(&mut d.orig, b);
+                (b[1]..b[3]).for_each(|y| (b[0]..b[2]).for_each(|x| map.put_pixel(x, y, image::Luma([255]))));
+            }
+            ink(&mut d.orig, line);
+            d.img = d.orig.clone();
+            d.map = Some(map);
+            Ok(())
+        })
+        .unwrap();
+        let area = Stroke { tool: "letters".into(), shape: "area".into(), r: 0.0, points: vec![[20.0, 20.0], [80.0, 20.0], [80.0, 100.0], [20.0, 100.0]], color: None };
+        let v = app.stroke(0, &area).unwrap();
+        assert!(v["whole"].is_null());
+        assert!(at(&app, 42, 40)[0] > 240, "буква внутри рамки стёрта");
+        assert_eq!(at(&app, 50, 86), [0; 3], "рисунок внутри рамки цел");
+        assert_eq!(at(&app, 42, 120), [0; 3], "за рамкой ничего не тронуто");
         std::fs::remove_dir_all(root).unwrap();
     }
 

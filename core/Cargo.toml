@@ -1,6 +1,6 @@
 [package]
 name = "core"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2021"
 description = "Чистовик: движок клина и тайпа"
 publish = false
@@ -30,3 +30,6 @@ ed25519-dalek = "2"
 getrandom = "0.2"
 ttf-parser = "0.25"
 raw-window-handle = "0.6"
+
+[build-dependencies]
+static_vcruntime = "3"

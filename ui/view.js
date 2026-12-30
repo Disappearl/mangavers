@@ -38,7 +38,7 @@ export const toPage = (e) => {
 export function fitPage() {
   const p = page();
   if (!p || !cv.clientWidth) return;
-  const W = cv.clientWidth - 140;
+  const W = cv.clientWidth - 164;
   const H = cv.clientHeight - 24;
   const strip = p.h > p.w * 2;
   view.z = strip ? Math.min(1, W / p.w) : Math.min(W / p.w, H / p.h);
@@ -185,9 +185,11 @@ function outline(r, grow = 0) {
   p.roundRect(a - m, b - m, c - a + 2 * m, d - b + 2 * m, 10);
   return p;
 }
-export function regionAt([x, y]) {
+/** Место под точкой. Отключённые видят только клин и меню правой кнопки. */
+export function regionAt([x, y], all = S.tool !== 'type') {
   const inside = (b, m) => x >= b[0] - m && x < b[2] + m && y >= b[1] - m && y < b[3] + m;
   const list = page().regions.filter((r) => {
+    if (r.off && !all) return false;
     if (inside(r.text, 6)) return true;
     if (r.kind !== 'bubble') return false;
     const s = r.spans[Math.floor((y - r.top) / r.step)];
@@ -272,6 +274,14 @@ function marks(p) {
   ctx.strokeStyle = BLUE;
   if (scene.numbers) {
     for (const r of p.regions) {
+      if (r.off) {
+        ctx.save();
+        ctx.strokeStyle = '#8a9097';
+        ctx.setLineDash([2 * px, 5 * px]);
+        ctx.stroke(outline(r));
+        ctx.restore();
+        continue;
+      }
       ctx.setLineDash(r.kind === 'bubble' ? [] : [6 * px, 5 * px]);
       ctx.globalAlpha = 0.75;
       ctx.stroke(outline(r));

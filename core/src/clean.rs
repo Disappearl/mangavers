@@ -49,9 +49,14 @@ fn grown(b: [i32; 4], d: i32) -> [f32; 4] {
 
 /// Нарисованный звук сеть видит кусками. Дотягиваем буквы целиком: тот же цвет, та же толщина штриха.
 /// Широкие пятна (белый бабл рядом) и тонкие линии рисунка отсекает толщина.
-fn whole_letters(img: &RgbImage, core: Mask, side: i32) -> Mask {
+/// `inside` — область, которую выделил человек: в ней берём и те буквы, которых сеть не увидела вовсе.
+fn whole_letters(img: &RgbImage, core: Mask, side: i32, inside: Option<[i32; 4]>) -> Mask {
     let Some(color) = main_color(img, &core) else { return core };
-    let b = [core.x - side, core.y - side, core.x + core.w as i32 + side, core.y + core.h as i32 + side].map(|v| v as f32);
+    let mut b = [core.x - side, core.y - side, core.x + core.w as i32 + side, core.y + core.h as i32 + side];
+    if let Some(a) = inside {
+        b = [b[0].min(a[0]), b[1].min(a[1]), b[2].max(a[2]), b[3].max(a[3])];
+    }
+    let b = b.map(|v| v as f32);
     let mut near = crate::mask::window(b, img.width(), img.height());
     for y in 0..near.h {
         for x in 0..near.w {
@@ -84,13 +89,25 @@ fn whole_letters(img: &RgbImage, core: Mask, side: i32) -> Mask {
     let away = wide.dilate(half * 8 / 15 + 2);
     strokes.d.iter_mut().zip(&near.d).zip(&away.d).for_each(|((s, &n), &a)| *s = *s & n & (1 - a));
     let (label, blobs) = strokes.blobs();
-    let (mut hit, mut size) = (vec![0usize; blobs.len() + 1], vec![0usize; blobs.len() + 1]);
+    let (mut hit, mut size, mut marked) = (vec![0usize; blobs.len() + 1], vec![0usize; blobs.len() + 1], vec![0usize; blobs.len() + 1]);
     for (i, &l) in label.iter().enumerate() {
+        let (x, y) = (near.x + (i % near.w) as i32, near.y + (i / near.w) as i32);
         size[l as usize] += 1;
-        hit[l as usize] += core.at(near.x + (i % near.w) as i32, near.y + (i / near.w) as i32) as usize;
+        hit[l as usize] += core.at(x, y) as usize;
+        marked[l as usize] += inside.is_some_and(|b| x >= b[0] && x < b[2] && y >= b[1] && y < b[3]) as usize;
     }
+    // Контур рисунка того же цвета, но тоньше: у буквы толщина почти как у найденных.
+    let mut full = vec![0usize; blobs.len() + 1];
+    label.iter().zip(&depth).for_each(|(&l, &d)| full[l as usize] += (d as i32 * 10 >= half * 6) as usize);
+    // Длинный штрих (девять толщин), и лежит в выделенном почти целиком: это буква, а не окно и не прядь.
+    let ours = |l: usize| {
+        hit[l] * 2 > size[l] || {
+            let b = &blobs[l - 1];
+            marked[l] * 2 > size[l] && full[l] * 5 > size[l] && (b.x1 - b.x0).max(b.y1 - b.y0) as i32 > half * 6
+        }
+    };
     let mut out = near.clone();
-    out.d.iter_mut().zip(&label).for_each(|(v, &l)| *v = (l != 0 && hit[l as usize] * 2 > size[l as usize]) as u8);
+    out.d.iter_mut().zip(&label).for_each(|(v, &l)| *v = (l != 0 && ours(l as usize)) as u8);
     if out.count() > core.count() * 7 {
         return core;
     }
@@ -119,10 +136,10 @@ fn only_ours(map: &GrayImage, core: &mut Mask, base: [i32; 4], edge: i32) {
 
 /// Маска букв места: контуры от сети плюс точки букв, которые сеть недокрасила.
 pub fn text_mask(img: &RgbImage, map: &GrayImage, r: &Region) -> Mask {
-    letters_of(img, map, r, &[])
+    letters_of(img, map, r, &[], None)
 }
 
-fn letters_of(img: &RgbImage, map: &GrayImage, r: &Region, others: &[Region]) -> Mask {
+fn letters_of(img: &RgbImage, map: &GrayImage, r: &Region, others: &[Region], inside: Option<[i32; 4]>) -> Mask {
     let unit = img.width() as f32 / 1000.0;
     let pad = (20.0 * unit).max(14.0) as i32;
     let base = if r.base == [0; 4] { r.text } else { r.base };
@@ -140,7 +157,7 @@ fn letters_of(img: &RgbImage, map: &GrayImage, r: &Region, others: &[Region]) ->
     }
     if r.kind == Kind::Sfx {
         let side = (r.area[2] - r.area[0]).max(r.area[3] - r.area[1]) * 2 / 5;
-        let mut m = whole_letters(img, core, side.max(20));
+        let mut m = whole_letters(img, core, side.max(20), inside);
         for b in others.iter().filter(|o| o.id != r.id && o.kind != Kind::Sfx).map(|o| o.text) {
             m.cut([b[0] - near, b[1] - near, b[2] + near, b[3] + near]);
         }
@@ -290,8 +307,19 @@ pub fn settle(img: &mut RgbImage, m: &Mask, regions: &[Region]) {
 
 /// Маска для чистки места: буквы с запасом, без контура бабла.
 pub fn wipe_mask(img: &RgbImage, map: &GrayImage, r: &Region, others: &[Region], extra: i32) -> Mask {
+    around(img, r, letters_of(img, map, r, others, None), extra)
+}
+
+/// То же внутри области, которую выделил человек.
+pub fn wipe_inside(img: &RgbImage, map: &GrayImage, r: &Region, others: &[Region], b: [i32; 4]) -> Mask {
+    let mut m = around(img, r, letters_of(img, map, r, others, Some(b)), 0);
+    m.clip(b);
+    m
+}
+
+/// Буквы вместе с каймой, которую тоже надо убрать.
+fn around(img: &RgbImage, r: &Region, text: Mask, extra: i32) -> Mask {
     let unit = img.width() as f32 / 1000.0;
-    let text = letters_of(img, map, r, others);
     if !r.flat {
         // У звуков вокруг букв обычно ещё обводка или тень.
         let halo = if r.kind == Kind::Sfx { 9.0 } else { 6.0 };

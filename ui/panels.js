@@ -427,7 +427,7 @@ export function importStyles(d) {
 
 // ---------- сценарий ----------
 
-const TAIL = '<svg viewBox="0 0 23 19"><path d="M0 2C8 4 14 8 22 17 13 16 6 15 0 13Z" fill="#fff"/><path d="M0 2C8 4 14 8 22 17 13 16 6 15 0 13"/></svg>';
+const TAIL = '<svg viewBox="0 0 23 19"><path d="M0 2C8 4 14 8 22 17 13 16 6 15 0 13Z"/><path d="M0 2C8 4 14 8 22 17 13 16 6 15 0 13"/></svg>';
 let go = () => {};
 export const setGo = (f) => (go = f);
 
@@ -446,10 +446,11 @@ function paintRows() {
     const s = styleOf(r.style || (cur ? S.style : S.settings.main));
     const l = { ...LOOK, ...s.look };
     const e = h(`div.row${cur ? '.cur' : ''}${r.at !== undefined ? '.done' : ''}`, {
-      role: 'option', 'aria-selected': cur, title: r.at !== undefined ? `Стоит на странице ${r.at + 1}` : '',
-      onclick: () => (r.at !== undefined ? W.showPlaced(r, go) : W.setCur(r.id)),
+      role: 'option', 'aria-selected': cur, title: r.at !== undefined ? `Уже стоит на странице ${r.at + 1}. Щелчок выберет её снова` : 'Щелчок выберет эту реплику',
+      onclick: () => W.pick(r.id),
     }, h('i', String(r.n)), h('p', { style: { 'font-family': `${face(l.font).css}, var(--ui)`, 'text-transform': l.caps ? 'uppercase' : 'none', 'font-weight': l.bold ? 700 : 400, 'font-style': l.italic ? 'italic' : 'normal' } },
-      r.style && r.style !== S.settings.main && h('u', { style: { background: s.tint }, title: s.name }), r.text));
+      r.style && r.style !== S.settings.main && h('u', { style: { background: s.tint }, title: s.name }), r.text,
+      cur && r.at !== undefined && h('button.where', { onclick: (ev) => (ev.stopPropagation(), W.showPlaced(r, go)) }, `Показать на странице ${r.at + 1}`)));
     if (cur) e.insertAdjacentHTML('beforeend', TAIL);
     return e;
   }).filter(Boolean);
@@ -467,15 +468,17 @@ function paintRows() {
 // ---------- параметры инструмента ----------
 
 export const TOOLS = {
-  type: ['type', 'Тайп: щелчок по баблу ставит реплику (V)'],
-  clean: ['clean', 'Клин: закрасьте лишнее, остальное сделает нейросеть (B)'],
-  back: ['back', 'Вернуть оригинал кистью (E)'],
-  paint: ['paint', 'Краска: Alt и щелчок берёт цвет со страницы (P)'],
-  hand: ['hand', 'Двигать страницу (H или пробел)'],
+  type: ['type', 'Текст', 'Щелчок по баблу ставит реплику, выбранную слева (V)'],
+  area: ['rect', 'Область', 'Выделить область для клина: потяните прямоугольник, буквы внутри сотрутся (R)'],
+  clean: ['clean', 'Ластик', 'Закрасьте лишнее, фон дорисует нейросеть (B)'],
+  back: ['back', 'Вернуть', 'Вернуть оригинал кистью (E)'],
+  paint: ['paint', 'Краска', 'Рисовать цветом. Alt и щелчок берёт цвет со страницы (P)'],
+  hand: ['hand', 'Рука', 'Двигать страницу (H или пробел)'],
 };
 export function setTool(t) {
   S.tool = t;
   if (t !== 'type') S.sel = [];
+  if (t !== 'type') S.armed = false;
   refreshTool();
 }
 export let refreshTool = () => paint('tools', 'opts', 'look', 'hint');
@@ -499,6 +502,7 @@ function paintOpts() {
     redraw();
   } });
   const brush = () => opt({ label: 'Кисть', min: 2, max: 160, get: () => g.brush, set: (v) => ((g.brush = v), saveSettings(), redraw()), show: (v) => `${v * 2} px`, title: 'Клавиши [ и ]' });
+  const engine = () => h('div.opt', 'Чем чистить', seg([['auto', 'Авто', null, 'Ровный фон зальёт, рисунок дорисует LaMa'], ['fill', 'Заливка', null, 'Цветом вокруг'], ['lama', 'LaMa', null, 'Нейросеть дорисует фон']], () => g.engine, (k) => ((g.engine = k), saveSettings())));
   const list = {
     type: () => [
       fit('Заполнение', 'fill', 30, 100, (v) => `${v}%`, 'Какую часть бабла занимает текст'),
@@ -508,9 +512,13 @@ function paintOpts() {
       fit('Строк', 'lines', 0, 20, (v) => v || 'Авто', 'Сколько строк в реплике'),
     ],
     clean: () => [
-      seg([['brush', 'Кисть', 'brush'], ['lasso', 'Лассо', 'lasso'], ['rect', 'Рамка', 'rect']], () => g.shape, (k) => ((g.shape = k), saveSettings(), paint('opts', 'hint'), redraw())),
+      seg([['brush', 'Кисть', 'brush'], ['lasso', 'Лассо', 'lasso']], () => g.shape, (k) => ((g.shape = k), saveSettings(), paint('opts', 'hint'), redraw())),
       g.shape === 'brush' && brush(),
-      h('div.opt', 'Чем чистить', seg([['auto', 'Авто', null, 'Ровный фон зальёт, рисунок дорисует LaMa'], ['fill', 'Заливка', null, 'Цветом вокруг'], ['lama', 'LaMa', null, 'Нейросеть дорисует фон']], () => g.engine, (k) => ((g.engine = k), saveSettings()))),
+      engine(),
+    ],
+    area: () => [
+      h('div.opt', 'Что стереть', seg([['letters', 'Только буквы', null, 'Рисунок внутри рамки останется'], ['all', 'Всё внутри', null, 'Рамка целиком станет фоном']], () => g.area, (k) => ((g.area = k), saveSettings(), paint('opts', 'hint')))),
+      g.area === 'all' && engine(),
     ],
     back: () => [brush()],
     paint: () => {
@@ -525,8 +533,8 @@ function paintOpts() {
 }
 
 function paintTools() {
-  $('#tools').replaceChildren(...Object.entries(TOOLS).map(([k, [ico, title]]) => h(`button${k === S.tool ? '.on' : ''}`, { title, 'aria-label': title, 'aria-pressed': k === S.tool, onclick: () => setTool(k) }, icon(ico))),
-    h('hr'), h(`button${scene.numbers ? '.on' : ''}`, { title: 'Обвести найденные места и пронумеровать по порядку чтения (N)', 'aria-label': 'Показать найденные места', 'aria-pressed': scene.numbers, onclick: toggleSpots }, icon('spots')));
+  $('#tools').replaceChildren(...Object.entries(TOOLS).map(([k, [ico, name, title]]) => h(`button${k === S.tool ? '.on' : ''}`, { title, 'aria-pressed': k === S.tool, onclick: () => setTool(k) }, icon(ico), h('span', name))),
+    h('hr'), h(`button${scene.numbers ? '.on' : ''}`, { title: 'Обвести найденные места и пронумеровать по порядку чтения (N)', 'aria-pressed': scene.numbers, onclick: toggleSpots }, icon('spots'), h('span', 'Места')));
 }
 export function toggleSpots() {
   scene.numbers = !scene.numbers;
@@ -547,11 +555,14 @@ function paintHint() {
   else if (S.tool === 'type') {
     if (S.sel.length > 1) out = ['Стрелки двигают, Delete убирает'];
     else if (S.sel.length) out = ['Тяните текст или углы рамки. Двойной щелчок — править слова, Delete — убрать'];
-    if (hot && !W.textOf(hot)) {
+    const swap = W.swaps(S.over ? texts().find((t) => t.id === S.over) : hot && W.textOf(hot));
+    if (swap) out = ['Щелчок заменит текст на ', q(swap.text)];
+    else if (hot && !W.textOf(hot)) {
       if (row) out = [hot.cleaned ? 'Щелчок поставит ' : 'Щелчок очистит и поставит ', q(row.text)];
       else out = [hot.cleaned ? 'Место уже чистое' : hot.kind === 'sfx' ? 'Щелчок сотрёт звук' : 'Щелчок очистит это место'];
-    } else if (!S.sel.length) out = !p?.detected ? ['Ищу баблы…'] : row ? ['Щёлкните по баблу, туда встанет ', q(row.text)] : S.script.length ? ['Реплики закончились'] : ['Щёлкните по баблу, чтобы очистить его'];
-  } else if (S.tool === 'clean') out = hot && !hot.cleaned ? ['Щелчок очистит это место целиком'] : [{ brush: 'Проведите по лишнему и отпустите', lasso: 'Обведите лишнее', rect: 'Растяните рамку вокруг лишнего' }[S.settings.shape]];
+    } else if (!S.sel.length) out = !p?.detected ? ['Ищу баблы…'] : row ? ['Щёлкните по баблу, туда встанет ', q(row.text)] : S.script.length ? ['Все реплики стоят. Любую строку слева можно выбрать снова'] : ['Щёлкните по баблу, чтобы очистить его'];
+  } else if (S.tool === 'clean') out = hot && !hot.cleaned ? ['Щелчок очистит это место целиком'] : [{ brush: 'Проведите по лишнему и отпустите', lasso: 'Обведите лишнее' }[S.settings.shape]];
+  else if (S.tool === 'area') out = [S.settings.area === 'all' ? 'Потяните рамку: всё внутри станет фоном' : 'Потяните рамку: буквы внутри сотрутся, рисунок останется'];
   else if (S.tool === 'back') out = ['Проведите там, где нужен оригинал'];
   else if (S.tool === 'paint') out = ['Рисуйте. Alt и щелчок берёт цвет со страницы'];
   box.replaceChildren(...out);

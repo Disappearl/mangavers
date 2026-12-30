@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -584,6 +584,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "static_vcruntime",
  "tiny_http",
  "ttf-parser",
  "ureq",
@@ -3301,6 +3302,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198"
 dependencies = [
  "stable_deref_trait",
+]
+
+[[package]]
+name = "setup"
+version = "0.1.0"
+dependencies = [
+ "static_vcruntime",
+ "tauri-winres",
+ "windows",
+ "zip",
 ]
 
 [[package]]

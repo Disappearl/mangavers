@@ -1,4 +1,4 @@
-# Метка v* несёт в папке release/ уже подписанное обновление; здесь оно только прикладывается к выпуску.
+# Метка v* несёт в папке release/ готовые файлы: подписанное обновление и установщик. Здесь они только прикладываются к выпуску.
 name: Выпуск
 on:
   push:
@@ -14,5 +14,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           jq -r .notes release/update.json > notes.md
-          gh release create "$GITHUB_REF_NAME" release/chistovik-update.zip release/update.json \
+          gh release create "$GITHUB_REF_NAME" "release/Chistovik-setup.exe#Чистовик, установщик" release/chistovik-update.zip release/update.json \
             --verify-tag --title "Чистовик ${GITHUB_REF_NAME#v}" --notes-file notes.md

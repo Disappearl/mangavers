@@ -70,7 +70,8 @@ export const tried = (f) => async (...a) => {
 
 export const S = {
   chapter: null, page: 0, pages: [], rows: [], script: [], cur: null, style: null,
-  sel: [], tool: 'type', settings: null, hover: null, compare: false, job: null, folder: '',
+  // armed — строку сценария выбрал сам человек: щелчок по занятому баблу заменит в нём текст.
+  sel: [], tool: 'type', armed: false, settings: null, hover: null, over: null, compare: false, job: null, folder: '',
 };
 
 export const page = () => S.pages[S.page];
@@ -117,10 +118,11 @@ export function reread() {
 }
 export const sorted = () => ordered(S.settings.styles, S.settings.folders);
 export const curRow = () => S.rows.find((r) => r.id === S.cur && r.kind === 'line');
-/** Следующая ещё не поставленная реплика после строки id. */
+/** Следующая ещё не поставленная реплика после строки id, а если дальше таких нет — первая пропущенная. */
 export function nextFree(id) {
   const from = S.rows.findIndex((r) => r.id === id) + 1;
-  return S.rows.slice(from).find((r) => r.kind === 'line' && r.at === undefined);
+  const free = (r) => r.kind === 'line' && r.at === undefined;
+  return S.rows.slice(from).find(free) || S.rows.find(free);
 }
 
 /** Номер страницы: из имени файла, если имена пронумерованы, иначе порядковый. */
@@ -137,11 +139,13 @@ export function firstSettings(old, fonts) {
   const st = (name, prefixes, tint, look) => ({ id: newId(), name, folder: '', prefixes, tint, look });
   const base = {
     styles: null, folders: [], main: null, fit: { ...FIT }, ignore: ['##'], tags: [],
-    brush: 26, engine: 'auto', shape: 'brush', color: '#ffffff', free: true, sfx: false,
+    brush: 26, engine: 'auto', shape: 'brush', area: 'letters', color: '#ffffff', free: true, sfx: false,
     open: ['style', 'colors'], swatches: ['#000000', '#ffffff', '#e5484d', '#2f7fd1'],
     out: { format: 'png', quality: 95, texts: true, all: true, dir: '' },
   };
   const g = { ...base, ...old, fit: { ...base.fit, ...old?.fit }, out: { ...base.out, ...old?.out } };
+  // Рамка стала отдельным инструментом.
+  if (g.shape === 'rect') g.shape = 'brush';
   if (!g.styles?.length) {
     const say = first('CCWildWords Regular', 'v_CCWild Words Roman', 'v_EuroComic', 'v_CCYadaYadaYadaInt-Regular');
     g.styles = [

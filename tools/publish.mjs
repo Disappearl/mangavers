@@ -1,5 +1,5 @@
 // Выкладывает собранный выпуск на GitHub: node tools/publish.mjs
-// Сначала: node tools/build.mjs --release "что нового" и запись изменений в git.
+// Сначала: node tools/build.mjs --release "что нового", node tools/setup.mjs и запись изменений в git.
 // Файлы выпуска едут внутри метки, поэтому основная ветка не растёт, а вход нужен только обычный, для git push.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
@@ -11,8 +11,8 @@ const git = (a, env) => execFileSync('git', a, { cwd: root, encoding: 'utf8', st
 const stop = (text) => (console.error(text), process.exit(1));
 
 const version = readFileSync(join(root, 'core', 'Cargo.toml'), 'utf8').match(/^version = "(.+)"/m)[1];
-const files = ['chistovik-update.zip', 'update.json'].map((f) => [f, join(root, 'dist', version, f)]);
-if (!files.every(([, f]) => existsSync(f))) stop(`Нет собранного выпуска ${version}: node tools/build.mjs --release "что нового"`);
+const files = ['Chistovik-setup.exe', 'chistovik-update.zip', 'update.json'].map((f) => [f, join(root, 'dist', version, f)]);
+if (!files.every(([, f]) => existsSync(f))) stop(`Нет собранного выпуска ${version}: node tools/build.mjs --release "что нового", затем node tools/setup.mjs`);
 if (git(['status', '--porcelain'])) stop('Есть незаписанные изменения, сначала запишите их в git.');
 const tag = `v${version}`;
 if (git(['tag', '-l', tag])) stop(`Метка ${tag} уже есть.`);

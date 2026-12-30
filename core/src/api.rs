@@ -51,6 +51,8 @@ pub enum Ask {
     Switch(String),
     /// Всё сохранено, окно можно закрывать.
     Bye,
+    /// Человека спрашивают, закрывать ли: окну ждать.
+    Asking,
 }
 
 /// Окно программы — хозяин системных окон выбора: без него они прячутся за программой.
@@ -185,6 +187,10 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
             ask = Ask::Switch(app.current().map(|p| p.id).unwrap_or_default());
             json!(true)
         }
+        (true, ["asking"]) => {
+            ask = Ask::Asking;
+            json!(true)
+        }
         (true, ["bye"]) => {
             app.halt();
             app.flush();
@@ -218,6 +224,19 @@ fn page(app: &Arc<App>, q: &Req, post: bool, i: usize, act: &str) -> Result<Res>
         (true, "stroke") => app.stroke(i, &q.json::<Stroke>()?)?,
         (true, "undo") => app.step(i, true)?,
         (true, "redo") => app.step(i, false)?,
+        (true, "off") => {
+            let v: Value = q.json()?;
+            app.set_off(i, v["id"].as_u64().unwrap_or(0) as u32, v["off"].as_bool().unwrap_or(false))?;
+            json!(true)
+        }
+        (true, "saved") => {
+            // Каким страница ушла в файл: окно сверяет с этим, есть ли что терять при закрытии.
+            let v: String = q.json()?;
+            app.meta(i)?;
+            app.with(|p| p.pages[i].saved = v)?;
+            app.save()?;
+            json!(true)
+        }
         (true, "texts") => {
             let v: Value = q.json()?;
             app.meta(i)?;

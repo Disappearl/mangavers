@@ -56,6 +56,8 @@ struct Shell {
     core: Mutex<Option<Core>>,
     ids: AtomicU64,
     leaving: AtomicBool,
+    /// Страницу спросили, можно ли закрываться, и она ещё не отозвалась.
+    asked: AtomicBool,
     crashes: Mutex<Vec<Instant>>,
     news: mpsc::Sender<(u64, Value)>,
 }
@@ -212,6 +214,7 @@ fn listen(app: AppHandle, sh: Arc<Shell>, rx: mpsc::Receiver<(u64, Value)>) {
                     }
                 }
             }
+            Some("asking") => sh.asked.store(false, SeqCst),
             Some("bye") => leave(&app, &sh),
             Some("gone") if !sh.leaving.load(SeqCst) => {
                 let dead = sh.core.lock().unwrap().take();
@@ -239,6 +242,12 @@ fn listen(app: AppHandle, sh: Arc<Shell>, rx: mpsc::Receiver<(u64, Value)>) {
 }
 
 fn leave(app: &AppHandle, sh: &Shell) {
+    if sh.leaving.swap(true, SeqCst) {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
     let core = sh.core.lock().unwrap().take();
     if let Some(c) = core {
         c.close();
@@ -273,7 +282,7 @@ fn main() {
     };
 
     let (news, rx) = mpsc::channel();
-    let sh = Arc::new(Shell { root, core: Mutex::new(None), ids: AtomicU64::new(1), leaving: AtomicBool::new(false), crashes: Mutex::new(vec![]), news });
+    let sh = Arc::new(Shell { root, core: Mutex::new(None), ids: AtomicU64::new(1), leaving: AtomicBool::new(false), asked: AtomicBool::new(false), crashes: Mutex::new(vec![]), news });
     let core = match sh.first() {
         Ok(c) => c,
         Err(e) => return warn(&format!("Не открылось: {e}.\n\nПроверьте, что папки app, models и runtime лежат рядом с программой.")),
@@ -323,7 +332,7 @@ fn main() {
             }
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                if events.leaving.swap(true, SeqCst) {
+                if events.leaving.load(SeqCst) || events.asked.swap(true, SeqCst) {
                     return;
                 }
                 let max = win.is_maximized().unwrap_or(false);
@@ -334,13 +343,14 @@ fn main() {
                 } else if let Some(([x, y, w, h], _)) = place(&keep) {
                     let _ = std::fs::write(&keep, json!({ "x": x, "y": y, "w": w, "h": h, "max": max }).to_string());
                 }
-                // Страница дописывает несохранённое и прощается; молчит — уходим сами.
-                let _ = win.hide();
-                page(win.app_handle(), "chistovik.bye()");
+                // Страница спросит человека, если есть что терять, допишет всё и попрощается; молчит — уходим сами.
+                page(win.app_handle(), "chistovik.ask ? chistovik.ask() : chistovik.bye()");
                 let (app, sh) = (win.app_handle().clone(), events.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(4));
-                    leave(&app, &sh);
+                    if sh.asked.load(SeqCst) {
+                        leave(&app, &sh);
+                    }
                 });
             }
             _ => {}

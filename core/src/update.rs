@@ -72,12 +72,14 @@ fn latest() -> Result<Option<Manifest>> {
     }
 }
 
+/// null — на GitHub ещё ничего не выложено; `fresh` — выложенное новее нашего.
 pub fn check() -> Result<Value> {
-    let m = latest()?.filter(|m| newer(&m.version, VERSION));
-    if let Some(m) = &m {
-        check_sign(m, KEY)?;
+    let Some(m) = latest()? else { return Ok(Value::Null) };
+    let fresh = newer(&m.version, VERSION);
+    if fresh {
+        check_sign(&m, KEY)?;
     }
-    Ok(m.map(|m| json!({ "version": m.version, "notes": m.notes, "size": m.size })).unwrap_or(Value::Null))
+    Ok(json!({ "version": m.version, "notes": m.notes, "size": m.size, "fresh": fresh }))
 }
 
 /// Папка, где лежат версии: <программа>/app.
@@ -122,6 +124,23 @@ pub fn wanted() -> Option<String> {
     let v = std::fs::read_to_string(home().ok()?.join("current.txt")).ok()?.trim().to_string();
     let mine = std::env::current_exe().ok()?.parent()?.file_name()?.to_string_lossy().to_string();
     (v != mine && !v.is_empty()).then_some(v)
+}
+
+/// Окно обновляется вместе с версией: её движок приносит с собой shell.exe и подменяет им файл программы.
+/// Открытое окно Windows держит, но переименовать даёт; новое откроется при следующем запуске.
+pub fn refresh_shell() {
+    let (Ok(home), Ok(me)) = (home(), std::env::current_exe()) else { return };
+    let (Some(root), Some(dir)) = (home.parent(), me.parent()) else { return };
+    let (new, now, old) = (dir.join("shell.exe"), root.join("Чистовик.exe"), root.join("Чистовик.old.exe"));
+    let _ = std::fs::remove_file(&old);
+    let (Ok(want), Ok(have)) = (std::fs::read(&new), std::fs::read(&now)) else { return };
+    if want == have || std::fs::rename(&now, &old).is_err() {
+        return;
+    }
+    if std::fs::copy(&new, &now).is_err() {
+        let _ = std::fs::remove_file(&now);
+        let _ = std::fs::rename(&old, &now);
+    }
 }
 
 /// Скачивает файл, проверяет размер и сумму и только потом кладёт на место.

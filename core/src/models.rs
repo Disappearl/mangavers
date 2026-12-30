@@ -66,6 +66,7 @@ fn env() -> Result<&'static Environment> {
     if let Some(e) = ENV.get() {
         return Ok(e);
     }
+    load_with_neighbours(&near_exe("runtime").join("onnxruntime.dll"));
     let e = ort::init_from(near_exe("runtime").join("onnxruntime.dll"))
         .map_err(|e| anyhow!("не открылась библиотека нейросетей: {e}"))?
         .with_name("chistovik")
@@ -137,4 +138,18 @@ impl Net {
         let out = self.session.run(ort::inputs!["images" => Tensor::from_array(image)?])?;
         Ok(out["seg"].try_extract_array::<f32>()?.into_dimensionality::<Ix4>()?.to_owned())
     }
+}
+
+/// Загружает библиотеку вместе с соседями из её папки. Обычная загрузка ищет DirectML и части Visual C++ только в Windows,
+/// а на чужом компьютере их там может не быть или они старые.
+fn load_with_neighbours(path: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
+    }
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 8;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // Неудачу подробно объяснит сам ONNX Runtime при запуске.
+    unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
 }

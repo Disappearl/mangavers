@@ -26,6 +26,7 @@ function back(i, s) {
   S.cur = s.cur;
   S.style = s.style;
   S.sel = S.sel.filter((id) => texts(i).some((t) => t.id === id));
+  S.armed = false;
   saveTexts(i);
   saveChapter();
   reread();
@@ -94,6 +95,7 @@ function px(entry, mark, path, body) {
       took(v);
       // Растр держится, пока не приедут свежие плитки.
       await new Promise((r) => setTimeout(r, 90));
+      return v;
     } finally {
       scene.pending.splice(scene.pending.indexOf(mark), 1);
       redraw();
@@ -122,19 +124,32 @@ export const restoreRegion = tried(async (r) => {
 });
 export const strokeDone = tried(async (s) => {
   const color = s.tool === 'paint' ? [1, 3, 5].map((k) => parseInt(s.hex.slice(k, k + 2), 16)) : null;
-  await px(remember({ px: false }), { page: S.page, stroke: s }, 'stroke', { tool: s.tool, shape: s.shape === 'brush' ? 'brush' : 'area', r: s.r, points: s.points, color });
+  const v = await px(remember({ px: false }), { page: S.page, stroke: s }, 'stroke', { tool: s.tool, shape: s.shape === 'brush' ? 'brush' : 'area', r: s.r, points: s.points, color });
+  if (v?.whole) toast('Букв внутри не нашлось, поэтому очищено всё выделенное');
   refresh();
 });
 
+/** Места найдены и проверены на поля; главы из прошлых версий досматриваются при открытии страницы. */
+export const known = (p) => p.detected && p.regions.every((r) => typeof r.margin === 'boolean');
 export const detect = tried(async (i = S.page, again = false) => {
   const p = S.pages[i];
-  if (!p || (p.detected && !again) || p.finding) return;
+  if (!p || (known(p) && !again) || p.finding) return;
   p.finding = true;
   try {
     took2(i, await api(`page/${i}/detect${again ? '?again=1' : ''}`, 0));
   } finally {
     p.finding = false;
   }
+});
+/** Отключает место, чтобы реплики туда не вставали; стоящая там реплика возвращается в список. */
+export const setOff = tried(async (r, off) => {
+  const t = off && textOf(r);
+  if (t) change(() => (S.pages[S.page].texts = texts().filter((x) => x !== t)));
+  r.off = off;
+  if (S.hover === r.id) S.hover = null;
+  refresh('rows', 'strip', 'hint', 'opts');
+  await api(`page/${S.page}/off`, { id: r.id, off });
+  toast(off ? (t ? 'Место отключено, реплика вернулась в список' : 'Место отключено, реплики сюда не встанут') : 'Место снова включено');
 });
 export function took2(i, regions) {
   const p = S.pages[i];
@@ -160,11 +175,48 @@ function put(row, box, region) {
 
 /** Делает строку текущей; её префикс выбирает стиль. */
 export function setCur(id) {
+  S.armed = false;
   S.cur = id ?? null;
   const r = curRow();
   if (r) S.style = r.style || S.settings.main || S.settings.styles[0].id;
   saveChapter();
   refresh('rows', 'styles', 'look', 'hint');
+}
+
+/** Человек сам выбрал строку, свободную или уже стоящую: дальше ставим именно её. */
+export function pick(id) {
+  S.sel = [];
+  setCur(id);
+  S.armed = true;
+  refresh('opts');
+}
+export function unpick() {
+  S.armed = false;
+  refresh('hint');
+}
+/** Заменит ли щелчок этот текст выбранной репликой. */
+export const swaps = (t) => {
+  const row = S.armed && t && curRow();
+  return row && (t.row !== row.id || t.text !== row.text) ? row : null;
+};
+
+/** Ставит выбранную реплику вместо другой. Вытесненная берётся в руку, чтобы сдвиг правился подряд. */
+export function replaceText(t) {
+  const row = curRow();
+  const old = t.row;
+  change(() => {
+    const style = (row.style ? styleOf(row.style) : styleOf(S.style)).id;
+    if (style !== t.style) t.look = {};
+    Object.assign(t, { text: row.text, row: row.id, style });
+    S.sel = [];
+  });
+  const out = S.rows.find((r) => r.id === old && r.kind === 'line' && r.at === undefined);
+  if (out) {
+    pick(out.id);
+    toast('Заменено. Теперь выбрана реплика, которая стояла здесь');
+  } else advance(row);
+  past().undo.at(-1).after = shot();
+  refresh('rows', 'look', 'strip', 'hint');
 }
 
 function advance(row) {
@@ -177,7 +229,7 @@ function advance(row) {
 /** Главный жест: щёлкнул по баблу — он очистился, встала текущая реплика, список перешёл к следующей. */
 export const useRegion = tried(async (r, { only = false } = {}) => {
   const has = textOf(r);
-  if (has && !only) return select([has.id]);
+  if (has && !only) return swaps(has) ? replaceText(has) : select([has.id]);
   const row = only ? null : curRow();
   if (!row && r.cleaned) {
     if (!only) toast(S.script.length ? 'Выберите реплику в списке слева' : 'Место уже чистое. Вставьте текст перевода слева, и реплики встанут по щелчку.');
@@ -221,7 +273,7 @@ export const placeAll = tried(async () => {
   const from = S.rows.findIndex((r) => r.id === S.cur);
   const rows = paged ? free.filter((r) => r.page === pageNo(i)) : free.filter((r) => S.rows.indexOf(r) >= Math.max(0, from));
   if (!rows.length) return toast(!S.script.length ? 'Сначала вставьте текст перевода' : paged ? `В сценарии нет свободных реплик для страницы ${pageNo(i)}` : 'Свободных реплик не осталось');
-  const open = page().regions.filter((r) => !textOf(r));
+  const open = page().regions.filter((r) => !r.off && !textOf(r));
   // Звуки ложатся на звуки, речь — в баблы и подписи: так одна лишняя строка не сдвинет всю страницу.
   const loud = (r) => /звук|sfx|sound/i.test(styleOf(r.style)?.name || '');
   const pairs = [true, false].flatMap((x) => {
@@ -259,6 +311,7 @@ export const placeAll = tried(async () => {
 
 export function select(ids) {
   S.sel = ids;
+  S.armed = false;
   const t = selected()[0];
   if (t) S.style = t.style;
   refresh('look', 'styles', 'opts', 'hint');

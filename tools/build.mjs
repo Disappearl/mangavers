@@ -53,6 +53,7 @@ for (const dir of ['models', 'runtime']) {
 const pack = (dir) => {
   mkdirSync(dir, { recursive: true });
   copyFileSync(join(built, 'chistovik-core.exe'), join(dir, 'chistovik-core.exe'));
+  copyFileSync(join(built, 'chistovik.exe'), join(dir, 'shell.exe'));
   cpSync(join(root, 'ui'), join(dir, 'ui'), { recursive: true });
 };
 pack(join(app, version));
@@ -60,7 +61,7 @@ try {
   copyFileSync(join(built, 'chistovik.exe'), join(home, 'Чистовик.exe'));
 } catch (e) {
   if (!existsSync(join(home, 'Чистовик.exe'))) throw e;
-  console.log('Окно открыто, его файл оставлен прежним: он меняется редко.');
+  console.log('Окно открыто: его файл заменит сам движок новой версии, новое окно будет со следующего запуска.');
 }
 for (const f of ['README.md', 'ЛИЦЕНЗИИ.md']) if (existsSync(join(root, f))) copyFileSync(join(root, f), join(home, f));
 // Последним: это знак открытой программе, что новая версия целая.
@@ -69,13 +70,13 @@ console.log(`Готово: ${version} в ${home}`);
 
 if (notes) {
   const name = homedir().split(/[\\/]/).pop().toLowerCase();
-  if (readFileSync(join(built, 'chistovik-core.exe'), 'latin1').toLowerCase().includes(`users\\${name}`)) throw new Error('В сборке остались пути с именем пользователя, выпуск не собран.');
+  if (['chistovik-core.exe', 'chistovik.exe'].some((f) => readFileSync(join(built, f), 'latin1').toLowerCase().includes(`users\\${name}`))) throw new Error('В сборке остались пути с именем пользователя, выпуск не собран.');
   const dist = join(root, 'dist', version);
   rmSync(dist, { recursive: true, force: true });
   pack(join(dist, 'files'));
   const zip = join(dist, 'chistovik-update.zip');
   // Системный tar Windows умеет zip.
-  execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-cf', zip, '-C', join(dist, 'files'), 'chistovik-core.exe', 'ui']);
+  execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-cf', zip, '-C', join(dist, 'files'), 'chistovik-core.exe', 'shell.exe', 'ui']);
   writeFileSync(join(dist, 'update.json'), run('cargo', ['run', '--release', '-q', '-p', 'core', '--example', 'key', '--', 'sign', version, zip, notes]));
   rmSync(join(dist, 'files'), { recursive: true, force: true });
   console.log(`Обновление: ${dist}\nВыложить: node tools/publish.mjs`);

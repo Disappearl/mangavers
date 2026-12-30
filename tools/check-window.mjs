@@ -1,6 +1,7 @@
 // Проверка окна на стенде:
 //   node tools/check-window.mjs <папка стенда> <папка с главой> [папка для снимков]
 //   node tools/check-window.mjs <папка стенда> <папка с главой> <папка для снимков> <папка выпуска>   обновление по сети
+//   то же со словом github вместо папки выпуска: настоящее обновление с GitHub, в стенде версия старше выложенной
 // В стенде нужны две версии, current.txt указывает на старшую из них после первого шага. Окно открывается на скрытом столе.
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,13 +20,14 @@ const ok = (name, v, more = '') => (console.log(`${v ? 'да ' : 'НЕТ'} ${nam
 
 // Вместо GitHub отдаём выпуск сами; сначала — с испорченным архивом.
 let spoiled = true;
-const github = release && createServer((q, r) => {
+const real = release === 'github';
+const github = release && !real && createServer((q, r) => {
   const b = readFileSync(join(release, q.url.slice(1)));
   if (spoiled && q.url.endsWith('.zip')) b[b.length >> 1] ^= 255;
   r.end(b);
 }).listen(9342, '127.0.0.1');
 const hidden = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(import.meta.dirname, 'run-hidden.ps1'), '-Command', `"${join(home, 'Чистовик.exe')}"`, '-WorkDir', home, '-TimeoutSec', '85'],
-  { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, ...(release && { CHISTOVIK_UPDATES: 'http://127.0.0.1:9342' }) }, stdio: 'inherit' });
+  { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`, ...(github && { CHISTOVIK_UPDATES: 'http://127.0.0.1:9342' }) }, stdio: 'inherit' });
 let ended = false;
 hidden.on('exit', () => (ended = true));
 
@@ -52,6 +54,24 @@ const js = async (code) => (await send('Runtime.evaluate', { expression: `(async
 const shot = async (name) => { const r = await send('Page.captureScreenshot'); if (r.result && shots) writeFileSync(join(shots, name), Buffer.from(r.result.data, 'base64')); };
 const state = () => js("fetch('/api/state').then(r => r.json()).then(s => ({ v: s.version, id: s.chapter?.id, port: location.port, texts: s.chapter?.pages.flatMap(p => p.texts || []).length, toast: document.querySelector('#toasts').textContent }))");
 
+/** Закрывает окно, как человек крестиком Windows. Реплики не сохранены в файл, поэтому программа сначала спросит. */
+async function quit() {
+  // Окно версии 0.1.0 само не спрашивает, там вопрос задаёт крестик в шапке.
+  const close = () => js(process.env.CLOSE_BY === 'x' ? "(document.querySelector('#win [data-w=close]').click(), 1)" : "(window.__TAURI__.window.getCurrentWindow().close(), 1)");
+  const asks = () => js("!!document.querySelector('#sure')?.open");
+  await close();
+  ok('перед закрытием спросила', await until(asks, 6000));
+  await shot('6-sure.png');
+  await sleep(5000);
+  ok('ждёт ответа, а не закрывается сама', !ended && (await asks()));
+  await js("([...document.querySelectorAll('#sure button')].at(-1).click(), 1)");
+  await sleep(400);
+  ok('«Остаться» оставляет окно', !ended && !(await asks()));
+  await close();
+  await until(asks, 6000);
+  await js("([...document.querySelectorAll('#sure button')].at(-2).click(), 1)");
+}
+
 const T0 = Date.now();
 await attach();
 ok('окно открылось', true, `${Date.now() - T0} мс`);
@@ -69,23 +89,24 @@ ok('реплики расставлены', one.texts === 2);
 await shot('2-chapter.png');
 
 if (release) {
-  const want = JSON.parse(readFileSync(join(release, 'update.json'), 'utf8')).version;
-  const pill = () => js("document.querySelector('#update').hidden ? '' : document.querySelector('#update').textContent");
+  const want = real ? (await (await fetch('https://github.com/Disappearl/mangavers/releases/latest/download/update.json')).json()).version : JSON.parse(readFileSync(join(release, 'update.json'), 'utf8')).version;
+  const pill = () => js("document.querySelector('#update').textContent");
   ok('кнопка обновления появилась сама', (await until(async () => (await pill()).includes(want), 12000)), await pill());
   await shot('4-pill.png');
-  await js("(document.querySelector('#update').click(), 1)");
-  const no = await until(async () => { const s = await state(); return /целиком|изменился/.test(s?.toast) && s; }, 15000);
-  ok('испорченный архив отклонён', no?.v === one.v, no?.toast);
-  spoiled = false;
-  await js("(document.querySelector('#settings').click(), [...document.querySelectorAll('#pop button')].find((b) => b.textContent === 'Проверить обновление').click(), 1)");
-  await until(pill);
+  if (github) {
+    await js("(document.querySelector('#update').click(), 1)");
+    const no = await until(async () => { const s = await state(); return /целиком|изменился/.test(s?.toast) && s; }, 15000);
+    ok('испорченный архив отклонён', no?.v === one.v, no?.toast);
+    spoiled = false;
+  }
+  await until(() => js("!document.querySelector('#update').disabled"));
   const from = Date.now();
   await js("(document.querySelector('#update').click(), 1)");
-  const done = await until(async () => { const s = await state(); return s?.v === want && s.id && s; }, 20000);
+  const done = await until(async () => { const s = await state(); return s?.v === want && s.id && s; }, 40000);
   ok('скачано, подпись сошлась, программа перешла', done?.id === one.id && done?.texts === 2, `${Date.now() - from} мс, стало ${done?.v}`);
-  await js("(window.__TAURI__.window.getCurrentWindow().close(), 1)");
+  await quit();
   await until(() => ended, 12000);
-  github.close();
+  github?.close();
   console.log(bad ? `Не прошло: ${bad}` : 'Всё прошло');
   process.exit(bad ? 1 : 0);
 }
@@ -126,7 +147,7 @@ ok('и клин тоже', washed !== raw && kept === washed, `до ${raw}, кл
 
 ok('кнопка «развернуть» разрешена', (await js("window.__TAURI__.window.getCurrentWindow().toggleMaximize().then(() => 'ok', (e) => String(e))")) === 'ok');
 await sleep(500);
-await js("(window.__TAURI__.window.getCurrentWindow().close(), 1)");
+await quit();
 t = Date.now();
 ok('окно закрылось', await until(() => ended, 12000), `${Date.now() - t} мс`);
 ok('движок закрылся', cores().length === 0);

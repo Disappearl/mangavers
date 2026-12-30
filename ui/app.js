@@ -41,6 +41,7 @@ function enter(ch) {
   look();
 }
 const open = (path, body) => tried(async () => {
+  if (S.chapter && !(await mayLeave())) return;
   await flushAll();
   enter(await api(path, body));
 })();
@@ -62,12 +63,12 @@ function go(i) {
   if (i === S.page) return;
   S.page = i;
   S.sel = [];
-  S.hover = null;
+  S.hover = S.over = null;
   scene.stroke = scene.frame = null;
   view.set = false;
   // В сценарии с разбивкой по страницам берём первую свободную реплику этой страницы.
   const first = S.rows.find((r) => r.kind === 'line' && r.page === pageNo(i) && r.at === undefined);
-  if (first) W.setCur(first.id);
+  if (first && !S.armed) W.setCur(first.id);
   saveChapter();
   titleBar();
   fitPage();
@@ -82,7 +83,7 @@ async function look() {
   // Соседние страницы заранее, по одной, пока человек смотрит на эту.
   for (const i of [S.page + 1, S.page + 2, S.page - 1]) {
     if (my !== looking || S.job !== null) return;
-    if (S.pages[i] && !S.pages[i].detected) await W.detect(i);
+    if (S.pages[i] && !W.known(S.pages[i])) await W.detect(i);
   }
 }
 
@@ -123,6 +124,7 @@ function startScreen() {
   el.start.replaceChildren(bubble, recent);
 }
 const home = tried(async () => {
+  if (!(await mayLeave())) return;
   await flushAll();
   await api('close', 0);
   info = await api('state');
@@ -151,6 +153,7 @@ cv.addEventListener('pointerdown', (e) => {
       if (grip) return void (drag = { ...base, kind: grip[2] === 'rot' ? 'rot' : 'size', side: grip[2], t: one, was: structuredClone(one) });
     }
     const t = textAt(pt);
+    if (t && !e.shiftKey && W.swaps(t)) return void (drag = { ...base, kind: 'swap', t });
     if (t) {
       if (e.shiftKey) W.select(S.sel.includes(t.id) ? S.sel.filter((x) => x !== t.id) : [...S.sel, t.id]);
       else if (!S.sel.includes(t.id)) W.select([t.id]);
@@ -160,9 +163,9 @@ cv.addEventListener('pointerdown', (e) => {
   }
   if (S.tool === 'paint' && e.altKey) return void pipette(pt);
   const g = S.settings;
-  const shape = S.tool === 'clean' ? g.shape : 'brush';
-  scene.stroke = { tool: { clean: g.engine, back: 'restore', paint: 'paint' }[S.tool], shape, r: g.brush, points: [pt], hex: g.color };
-  drag = { ...base, kind: 'stroke', region: S.tool === 'clean' && regionAt(pt) };
+  const shape = { clean: g.shape, area: 'rect' }[S.tool] || 'brush';
+  scene.stroke = { tool: { clean: g.engine, area: g.area === 'all' ? g.engine : 'letters', back: 'restore', paint: 'paint' }[S.tool], shape, r: g.brush, points: [pt], hex: g.color };
+  drag = { ...base, kind: 'stroke', region: ['clean', 'area'].includes(S.tool) && regionAt(pt) };
   redraw();
 });
 
@@ -171,14 +174,16 @@ cv.addEventListener('pointermove', (e) => {
   const pt = toPage(e);
   scene.cursor = pt;
   if (!drag) {
-    const r = ['type', 'clean'].includes(S.tool) && !S.compare && !space && page().regions.length ? regionAt(pt) : null;
+    const r = ['type', 'clean', 'area'].includes(S.tool) && !S.compare && !space && page().regions.length ? regionAt(pt) : null;
     const over = S.tool === 'type' && textAt(pt);
     const id = over ? null : r?.id ?? null;
-    if (id !== S.hover) {
+    if (id !== S.hover || (over?.id ?? null) !== S.over) {
       S.hover = id;
+      S.over = over?.id ?? null;
       paint('hint');
     }
-    cv.style.cursor = mode() === 'hand' ? 'grab' : S.tool === 'type' ? grip(pt) || (over ? 'move' : r ? 'pointer' : 'crosshair') : S.settings.shape !== 'brush' && S.tool === 'clean' ? 'crosshair' : 'none';
+    const cross = S.tool === 'area' || (S.tool === 'clean' && S.settings.shape !== 'brush');
+    cv.style.cursor = mode() === 'hand' ? 'grab' : S.tool === 'type' ? grip(pt) || (over ? (W.swaps(over) ? 'pointer' : 'move') : r ? 'pointer' : 'crosshair') : cross ? 'crosshair' : 'none';
     if (S.tool !== 'type' || id !== null) redraw();
     else redraw();
     return;
@@ -186,6 +191,11 @@ cv.addEventListener('pointermove', (e) => {
   const far = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
   if (!drag.moved && far < 4 && drag.kind !== 'pan' && drag.kind !== 'stroke') return;
   if (far >= 4) drag.moved = true;
+  if (drag.kind === 'swap') {
+    // Потянули, а не щёлкнули: человек двигает текст, замена не нужна.
+    W.select([drag.t.id]);
+    drag = { ...drag, kind: 'move', was: [[drag.t, drag.t.x, drag.t.y]] };
+  }
   const [dx, dy] = [pt[0] - drag.pt[0], pt[1] - drag.pt[1]];
   if (drag.kind === 'pan') {
     cv.style.cursor = 'grabbing';
@@ -222,7 +232,8 @@ cv.addEventListener('pointerup', (e) => {
   const d = drag;
   drag = null;
   if (!d) return;
-  if (d.kind === 'frame') {
+  if (d.kind === 'swap') W.replaceText(d.t);
+  else if (d.kind === 'frame') {
     const f = scene.frame;
     scene.frame = null;
     if (f && Math.abs(f[2] - f[0]) > 12 && Math.abs(f[3] - f[1]) > 12) W.useFrame(f);
@@ -234,7 +245,7 @@ cv.addEventListener('pointerup', (e) => {
     const s = scene.stroke;
     scene.stroke = null;
     const dot = !d.moved && s.points.length < 3;
-    if (dot && d.region && !d.region.cleaned) W.cleanRegion(d.region, S.settings.engine);
+    if (dot && d.region && !d.region.cleaned) W.cleanRegion(d.region, S.tool === 'area' ? 'auto' : S.settings.engine);
     else if (s.shape === 'brush' || (s.points.length > 2 && d.moved)) W.strokeDone(s);
   }
   redraw();
@@ -323,7 +334,7 @@ cv.addEventListener('contextmenu', (e) => {
   if (!S.chapter) return;
   const pt = toPage(e);
   const t = textAt(pt);
-  const r = regionAt(pt);
+  const r = regionAt(pt, true);
   const kids = [];
   if (t) {
     if (!S.sel.includes(t.id)) W.select([t.id]);
@@ -332,7 +343,8 @@ cv.addEventListener('contextmenu', (e) => {
   if (r) {
     if (t) kids.push(h('hr'));
     const row = curRow();
-    if (row && !W.textOf(r)) kids.push(item('Поставить текущую реплику', () => W.useRegion(r), { ico: 'type' }));
+    kids.push(item(r.off ? 'Включить место' : 'Отключить место', () => W.setOff(r, !r.off), { ico: r.off ? 'plus' : 'close', note: r.off ? 'сейчас отключено' : 'не для реплик' }));
+    if (row && !r.off && !W.textOf(r)) kids.push(item('Поставить текущую реплику', () => W.useRegion(r), { ico: 'type' }));
     kids.push(item(r.cleaned ? 'Очистить ещё раз' : 'Только очистить', () => W.cleanRegion(r), { ico: 'clean', note: 'Ctrl+щелчок' }),
       item('Очистить через LaMa', () => W.cleanRegion(r, 'lama')), item('Залить фоном', () => W.cleanRegion(r, 'fill')),
       item('Вернуть оригинал', () => W.restoreRegion(r), { ico: 'back' }));
@@ -351,6 +363,7 @@ addEventListener('keydown', (e) => {
     if (!el.raw.hidden) return showEditor(false);
     if (typing(e)) return e.target.blur();
     if (S.chapter && S.sel.length) return W.select([]);
+    if (S.chapter && S.armed) return W.unpick();
   }
   if (!S.chapter) return;
   const ctrl = e.ctrlKey || e.metaKey;
@@ -371,7 +384,7 @@ addEventListener('keydown', (e) => {
     return hit() && s && W.setStyle(s.id);
   }
   if (e.altKey) return;
-  const tool = { KeyV: 'type', KeyT: 'type', KeyB: 'clean', KeyE: 'back', KeyP: 'paint', KeyH: 'hand' }[c];
+  const tool = { KeyV: 'type', KeyT: 'type', KeyR: 'area', KeyB: 'clean', KeyE: 'back', KeyP: 'paint', KeyH: 'hand' }[c];
   if (tool) return hit() && setTool(tool);
   if (c === 'Space') {
     hit();
@@ -395,7 +408,7 @@ addEventListener('keydown', (e) => {
       // Без выделения стрелки листают сценарий.
       const lines = S.rows.filter((r) => r.kind === 'line');
       const at = lines.findIndex((r) => r.id === S.cur);
-      if (lines.length) W.setCur(lines[clamp(at + y, 0, lines.length - 1)].id);
+      if (lines.length) W.pick(lines[clamp(at + y, 0, lines.length - 1)].id);
     } else go(S.page + x);
   }
 });
@@ -423,7 +436,8 @@ const setScript = (text) => {
   const had = S.script.length;
   S.script = reconcile(S.script, text);
   reread();
-  if (!curRow() || curRow().at !== undefined) {
+  if (S.armed && curRow()) W.pick(S.cur);
+  else if (!curRow() || curRow().at !== undefined) {
     const here = S.rows.find((r) => r.kind === 'line' && r.at === undefined && r.page === pageNo(S.page));
     W.setCur((here || S.rows.find((r) => r.kind === 'line' && r.at === undefined))?.id);
   } else W.setCur(S.cur);
@@ -499,9 +513,10 @@ function job(done, total) {
   paint('strip');
 }
 
+const outDir = () => S.settings.out.dir || `${S.chapter.dir}\\Чистовик`;
 function saveMenu() {
   const o = S.settings.out;
-  const dir = o.dir || `${S.chapter.dir}\\Чистовик`;
+  const dir = outDir();
   const seg = (list, k) => {
     const all = list.map(([v, t]) => h('button', { onclick: () => ((o[k] = v), saveSettings(), mark()) }, t));
     const mark = () => {
@@ -536,20 +551,28 @@ function saveMenu() {
 $('#save').onclick = saveMenu;
 
 let saving = false;
-const saveAll = tried(async (dir) => {
+const saveAll = tried(async (dir, only) => {
   if (saving) return;
   saving = true;
   const o = S.settings.out;
-  const list = o.all ? S.pages.map((_, i) => i) : [S.page];
+  const list = only || (o.all ? S.pages.map((_, i) => i) : [S.page]);
   const b = $('#save');
   try {
     await flushAll();
     for (const [n, i] of list.entries()) {
       b.textContent = `${n + 1} из ${list.length}`;
-      const body = o.texts ? await layers(i) : new Uint8Array();
+      const typed = only || o.texts;
+      const body = typed ? await layers(i) : new Uint8Array();
+      const mark = print(i);
       await api(`page/${i}/export?dir=${encodeURIComponent(dir)}&format=${o.format}&quality=${o.quality}`, body);
+      // Без текста страница сохранена не вся, если он на ней есть.
+      if (typed || !texts(i).length) {
+        S.pages[i].saved = mark;
+        await api(`page/${i}/saved`, mark);
+      }
     }
     toast(`Сохранено: ${plural(list.length, 'страница', 'страницы', 'страниц')}`, { act: ['Открыть папку', tried(() => api('reveal', dir))], ms: 9000 });
+    return true;
   } finally {
     saving = false;
     b.replaceChildren(icon('save'), 'Сохранить');
@@ -579,6 +602,52 @@ async function layers(i) {
     out.push(new Int32Array([x0, y0, x1 - x0, y1 - y0]), c.getImageData(0, 0, x1 - x0, y1 - y0).data);
   }
   return new Blob(out);
+}
+
+// ---------- несохранённое ----------
+
+/** Отпечаток страницы: картинка и тексты со всем, что меняет их вид. Порядок полей не важен: движок хранит их по-своему. */
+function print(i) {
+  const p = S.pages[i];
+  const s = JSON.stringify([p.cleaned ? p.rev : 0, texts(i).map((t) => [t.text, t.x, t.y, t.w, t.h, t.rot, lookOf(t), fitOf(t)])], (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v));
+  let [a, b] = [0xdeadbeef, 0x41c6ce57];
+  for (let k = 0; k < s.length; k++) {
+    a = Math.imul(a ^ s.charCodeAt(k), 2654435761);
+    b = Math.imul(b ^ s.charCodeAt(k), 1597334677);
+  }
+  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+const unsaved = () => S.pages.map((_, i) => i).filter((i) => (S.pages[i].cleaned || texts(i).length) && S.pages[i].saved !== print(i));
+
+/** Можно ли уходить из главы. Спрашивает, если на страницах есть работа, которой нет в файлах. */
+async function mayLeave() {
+  const list = S.chapter ? unsaved() : [];
+  if (!list.length) return true;
+  const names = list.slice(0, 6).map((i) => S.pages[i].name).join(', ') + (list.length > 6 ? ` и ещё ${list.length - 6}` : '');
+  const box = $('#sure');
+  const say = await new Promise((done) => {
+    const b = (text, v, cls = 'btn quiet') => h('button', { className: cls, onclick: () => box.close(v) }, text);
+    box.replaceChildren(h('h2', 'Вы уверены?'),
+      h('p', list.length === 1 ? `Страница ${names} не сохранена в файл.` : `Не сохранены в файлы ${plural(list.length, 'страница', 'страницы', 'страниц')}: ${names}.`),
+      h('p', 'Клин и текст останутся в «Недавних главах», но готовых картинок не будет.'),
+      h('div.tight', b('Сохранить и закрыть', 'save', 'btn'), b('Закрыть без сохранения', 'drop'), b('Остаться', 'stay')));
+    box.returnValue = 'stay';
+    box.onclose = () => done(box.returnValue);
+    box.showModal();
+  });
+  return say === 'drop' || (say === 'save' && (await saveAll(outDir(), list)) === true);
+}
+let leaving = false;
+async function closing(go) {
+  if (leaving === 'sure') return go();
+  if (leaving) return;
+  leaving = true;
+  try {
+    leaving = (await mayLeave()) && 'sure';
+  } catch {
+    leaving = false;
+  }
+  if (leaving) go();
 }
 
 // ---------- верх ----------
@@ -612,45 +681,56 @@ $('#settings').onclick = (e) => {
   };
   openPop(at, h('div.form', h('h2', 'Сценарий'), line('Строки с таким началом — заметки', 'ignore'), line('Эти метки вырезать из реплик', 'tags'),
     h('h2', 'Программа'), h('p', `Версия ${info.version}. Считает ${S.gpu === false ? 'на процессоре, медленнее обычного' : 'на видеокарте'}.`),
-    h('div.tight', h('button.btn.quiet', { onclick: tried(async (q) => {
-      q.target.disabled = true;
-      try {
-        if (!(await checkUpdate())) toast('У вас последняя версия');
-      } finally {
-        q.target.disabled = false;
-      }
-    }) }, 'Проверить обновление')),
     h('p', ...info.models.map((m) => [`${m.title}: ${m.source}`, h('br')]).flat(), 'Правила сценария: TyperTools, © 2017 Swirt, MIT')));
 };
 
 // ---------- обновление и события движка ----------
 
-async function checkUpdate() {
-  const u = await api('update');
-  if (!u) return false;
-  el.update.hidden = false;
-  el.update.textContent = `Обновить до ${u.version}`;
-  el.update.title = u.notes || '';
-  el.update.onclick = tried(async () => {
-    el.update.onclick = null;
-    el.update.textContent = 'Скачиваю…';
-    try {
-      await api('update', 0);
-      await hop();
-    } catch (e) {
-      el.update.hidden = true;
-      throw e;
-    }
-  });
-  return true;
+/** Кнопка обновления вверху: спокойная, пока новостей нет, и голубая, когда есть что ставить или уже ставится. */
+function updateButton(text, { calm, busy, title = '' } = {}) {
+  el.update.className = calm ? 'pill calm' : 'pill';
+  el.update.disabled = !!busy;
+  el.update.title = title;
+  delete el.update.dataset.share;
+  el.update.replaceChildren(...(calm ? [icon('sync'), h('span', text)] : [text]));
 }
+const calmUpdate = () => updateButton('Проверить обновление', { calm: true, title: `Сейчас стоит ${info.version}. Новая версия скачается с GitHub и встанет сама` });
+
+let fetching = false;
+/** Тихая проверка по часам: только показывает, что вышла новая версия. */
+async function checkUpdate() {
+  if (fetching) return;
+  const u = await api('update');
+  if (u?.fresh && !fetching) updateButton(`Обновить до ${u.version}`, { title: u.notes });
+}
+/** Нажали кнопку: спросить GitHub и сразу скачать всё, чего не хватает. */
+el.update.onclick = tried(async () => {
+  if (fetching) return;
+  fetching = true;
+  try {
+    updateButton('Проверяю…', { calm: true, busy: true });
+    const u = await api('update');
+    if (info.models.some((m) => !m.ok)) {
+      updateButton('Скачиваю модели…', { busy: true });
+      info.models = await api('models', 0);
+    }
+    if (!u?.fresh) return toast(u ? `У вас последняя версия, ${info.version}` : 'На GitHub пока нет ни одного выпуска');
+    updateButton('Скачиваю…', { busy: true });
+    await api('update', 0);
+    await hop();
+  } finally {
+    fetching = false;
+    if (!hopping) calmUpdate();
+  }
+});
 /** Переход на новую версию: всё сохранить, запомнить место и отдать окно новому движку. */
+let hopping = false;
 async function hop() {
+  hopping = true;
   if (S.job !== null || saving) return void setTimeout(hop, 1500);
   await flushAll();
   if (!window.__TAURI__) return location.reload();
-  el.update.hidden = false;
-  el.update.textContent = 'Перехожу…';
+  updateButton('Перехожу…', { busy: true });
   await api('switch', 0);
 }
 
@@ -678,6 +758,7 @@ function event(v) {
       el.update.style.setProperty('--p', p);
       el.update.textContent = `Скачиваю ${p}`;
     } else if ($('#get-models')) $('#get-models').textContent = `${v.what}: ${p}`;
+    else if (fetching) el.update.textContent = `${v.what}: ${p}`;
     return;
   }
   if (!S.chapter) return;
@@ -709,7 +790,8 @@ if (window.__TAURI__) {
   $('#win').hidden = false;
   $('#win').onclick = (e) => {
     const k = e.target.closest('button')?.dataset.w;
-    if (k) w[k]();
+    if (k === 'close') closing(() => w.close());
+    else if (k) w[k]();
   };
 }
 /** Зовёт оболочка: над окном держат файлы или их бросили. */
@@ -719,11 +801,17 @@ window.chistovik = {
     el.drop.hidden = true;
     if (paths.length) open('open', paths);
   },
+  /** Окно хотят закрыть кнопкой Windows: спросить, если есть что терять. */
+  ask: () => {
+    api('asking', 0);
+    closing(() => window.chistovik.bye());
+  },
   /** Окно закрывают: дописать всё и отпустить его. */
   bye: () => flushAll().finally(() => api('bye', 0)),
   /** Новая версия не поднялась, остаёмся на этой. */
   stay: (text) => {
-    el.update.hidden = true;
+    hopping = false;
+    calmUpdate();
     toast(text, { bad: true });
   },
 };
@@ -734,6 +822,7 @@ addEventListener('drop', (e) => e.preventDefault());
 (async () => {
   const [state, fonts] = await Promise.all([api('state'), api('fonts')]);
   info = state;
+  calmUpdate();
   setFonts(fonts, fontsChanged);
   S.settings = firstSettings(state.settings, fonts);
   if (!state.settings.styles) saveSettings();

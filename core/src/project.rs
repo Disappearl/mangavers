@@ -24,6 +24,8 @@ pub struct PageMeta {
     pub regions: Vec<Region>,
     /// Тексты страницы — хозяин этих данных окно.
     pub texts: Value,
+    /// Отпечаток страницы, какой её последний раз сохранили в файл.
+    pub saved: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]

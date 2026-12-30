@@ -2,6 +2,7 @@ pub mod api;
 pub mod app;
 pub mod clean;
 pub mod fonts;
+pub mod margin;
 pub mod mask;
 pub mod models;
 pub mod project;
