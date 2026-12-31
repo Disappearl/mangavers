@@ -1,12 +1,12 @@
 // Окно «Чистовика»: запуск, холст под мышкой, клавиши, глава, сохранение, обновление.
 
-import { $, h, icon, S, api, toast, tried, clamp, page, texts, selected, firstSettings, saveSettings, saveChapter, flushAll, reread, curRow, sorted, pageNo, plural } from './state.js';
+import { $, h, icon, S, api, mine, toast, tried, clamp, page, texts, selected, firstSettings, saveSettings, saveChapter, flushAll, reread, curRow, pageNo, plural } from './state.js';
 import { setFonts, fontReady, render } from './draw.js';
 import { view, redraw, toPage, fitPage, zoomAt, pan, textAt, regionAt, local, handles, scene, setOnMove, dropTiles, forgetTexts } from './view.js';
 import { reconcile } from './script.js';
 import { lookOf, fitOf } from './state.js';
 import * as W from './work.js';
-import { paint, paintAll, setGo, setTool, toggleSpots, openPop, closePop, item, fontsChanged } from './panels.js';
+import { paint, paintAll, setGo, setTool, toggleSpots, openPop, closePop, item, fontsChanged, typerStyles } from './panels.js';
 
 const cv = $('#cv');
 const el = Object.fromEntries(['bar', 'work', 'start', 'acts', 'chapter', 'rows', 'raw', 'zoom', 'drop', 'update'].map((k) => [k, document.getElementById(k)]));
@@ -22,6 +22,8 @@ function enter(ch) {
   S.style = S.settings.main;
   S.sel = [];
   S.hover = null;
+  S.job = null;
+  job();
   view.set = false;
   W.forgetHistory();
   forgetTexts();
@@ -39,11 +41,19 @@ function enter(ch) {
   // Свёрнутое окно не рисуется, а баблы искать уже можно.
   requestAnimationFrame(fitPage);
   look();
+  if (ch.note) toast(ch.note, { bad: true, ms: 20000 });
 }
 const open = (path, body) => tried(async () => {
-  if (S.chapter && !(await mayLeave())) return;
-  await flushAll();
-  enter(await api(path, body));
+  if (el.work.inert || (S.chapter && !(await mayLeave()))) return;
+  // Пока движок меняет главу, править старую поздно: правка пропала бы.
+  el.work.inert = true;
+  looking++;
+  try {
+    await flushAll();
+    enter(await api(path, body));
+  } finally {
+    el.work.inert = false;
+  }
 })();
 
 async function pickAndOpen(what) {
@@ -67,7 +77,8 @@ function go(i) {
   scene.stroke = scene.frame = null;
   view.set = false;
   // В сценарии с разбивкой по страницам берём первую свободную реплику этой страницы.
-  const first = S.rows.find((r) => r.kind === 'line' && r.page === pageNo(i) && r.at === undefined);
+  const no = pageNo(i);
+  const first = S.rows.find((r) => r.kind === 'line' && r.page === no && r.at === undefined);
   if (first && !S.armed) W.setCur(first.id);
   saveChapter();
   titleBar();
@@ -118,13 +129,24 @@ function startScreen() {
     h('div.tight', { style: { gap: '10px' } }, lack.length ? get : [h('button.btn', { onclick: () => pickAndOpen('folder') }, 'Выбрать папку'), h('button.btn', { onclick: () => pickAndOpen('files') }, 'Выбрать файлы')])));
   bubble.insertAdjacentHTML('afterbegin', shape);
   const recent = h('section.recent', h('h2', 'Недавние главы'), info.recent.length
-    ? info.recent.map((r) => h('button', { title: r.dir, onclick: () => open('reopen', r.id) }, h('b', r.title), h('small', when(r.touched)),
-      h('small', `${plural(r.pages, 'страница', 'страницы', 'страниц')}, очищено ${r.cleaned}, с текстом ${r.typed}`)))
+    ? info.recent.map((r) => h('div', h('button', { title: r.dir, onclick: () => open('reopen', r.id) }, h('b', r.title), h('small', when(r.touched)),
+      h('small', r.gone ? 'Файлов главы на месте нет' : `${plural(r.pages, 'страница', 'страницы', 'страниц')}, очищено ${r.cleaned}, с текстом ${r.typed}`)),
+    h('button.icon.small', { title: 'Убрать из списка', 'aria-label': `Убрать «${r.title}»`, onclick: () => forget(r) }, icon('trash'))))
     : h('p', 'Начатые главы появятся здесь, вместе с клином и расставленным текстом.'));
   el.start.replaceChildren(bubble, recent);
 }
+const forget = tried(async (r) => {
+  const say = await ask(`Убрать «${r.title}»?`, [
+    r.cleaned + r.typed ? `Клин и расставленный текст этой главы удалятся насовсем: очищено ${r.cleaned}, с текстом ${r.typed}.` : 'Работы в этой главе ещё нет.',
+    'Оригиналы и сохранённые картинки останутся.',
+  ], [['yes', 'Убрать'], ['no', 'Оставить']]);
+  if (say !== 'yes') return;
+  info.recent = await api('forget', r.id);
+  startScreen();
+});
 const home = tried(async () => {
   if (!(await mayLeave())) return;
+  looking++;
   await flushAll();
   await api('close', 0);
   info = await api('state');
@@ -184,8 +206,7 @@ cv.addEventListener('pointermove', (e) => {
     }
     const cross = S.tool === 'area' || (S.tool === 'clean' && S.settings.shape !== 'brush');
     cv.style.cursor = mode() === 'hand' ? 'grab' : S.tool === 'type' ? grip(pt) || (over ? (W.swaps(over) ? 'pointer' : 'move') : r ? 'pointer' : 'crosshair') : cross ? 'crosshair' : 'none';
-    if (S.tool !== 'type' || id !== null) redraw();
-    else redraw();
+    redraw();
     return;
   }
   const far = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
@@ -199,7 +220,7 @@ cv.addEventListener('pointermove', (e) => {
   const [dx, dy] = [pt[0] - drag.pt[0], pt[1] - drag.pt[1]];
   if (drag.kind === 'pan') {
     cv.style.cursor = 'grabbing';
-    pan(e.movementX / 1, e.movementY / 1);
+    pan(e.movementX, e.movementY);
   } else if (drag.kind === 'move') {
     // Shift держит направление.
     const [ax, ay] = e.shiftKey ? (Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]) : [dx, dy];
@@ -366,7 +387,10 @@ addEventListener('keydown', (e) => {
     if (S.chapter && S.armed) return W.unpick();
   }
   if (!S.chapter) return;
+  if (el.work.inert) return;
   const ctrl = e.ctrlKey || e.metaKey;
+  const hot = e.altKey && !ctrl && el.raw.hidden && c.startsWith('Digit') && S.settings.styles.find((s) => s.hot === c.at(-1));
+  if (hot) return e.preventDefault(), W.setStyle(hot.id);
   if (ctrl && c === 'KeyS') return e.preventDefault(), saveMenu();
   if (ctrl && c === 'KeyO') return e.preventDefault(), loadMenu();
   if (typing(e)) return;
@@ -379,10 +403,6 @@ addEventListener('keydown', (e) => {
   if (ctrl && (c === 'Equal' || c === 'NumpadAdd')) return hit() && zoomAt(view.z * 1.25);
   if (ctrl && (c === 'Minus' || c === 'NumpadSubtract')) return hit() && zoomAt(view.z / 1.25);
   if (ctrl) return;
-  if (e.altKey && /^Digit[1-9]$/.test(c)) {
-    const s = sorted()[c.at(-1) - 1];
-    return hit() && s && W.setStyle(s.id);
-  }
   if (e.altKey) return;
   const tool = { KeyV: 'type', KeyT: 'type', KeyR: 'area', KeyB: 'clean', KeyE: 'back', KeyP: 'paint', KeyH: 'hand' }[c];
   if (tool) return hit() && setTool(tool);
@@ -438,7 +458,8 @@ const setScript = (text) => {
   reread();
   if (S.armed && curRow()) W.pick(S.cur);
   else if (!curRow() || curRow().at !== undefined) {
-    const here = S.rows.find((r) => r.kind === 'line' && r.at === undefined && r.page === pageNo(S.page));
+    const no = pageNo(S.page);
+    const here = S.rows.find((r) => r.kind === 'line' && r.at === undefined && r.page === no);
     W.setCur((here || S.rows.find((r) => r.kind === 'line' && r.at === undefined))?.id);
   } else W.setCur(S.cur);
   if (!had) toast(`В сценарии ${plural(S.rows.filter((r) => r.kind === 'line').length, 'реплика', 'реплики', 'реплик')}. Щёлкайте по баблам.`);
@@ -501,8 +522,14 @@ $('#batch').onclick = (e) => {
     closePop();
     await flushAll();
     S.job = pages[0];
-    await api('batch', { pages, free: g.free, sfx: g.sfx });
-    job(0, pages.length);
+    try {
+      await mine('batch', { pages, free: g.free, sfx: g.sfx });
+    } catch (e) {
+      S.job = null;
+      throw e;
+    } finally {
+      job(0, pages.length);
+    }
   });
   openPop(e.currentTarget, h('div.form',
     h('p', 'Баблы с ровным фоном зальёт цветом, сложные места дорисует LaMa.'),
@@ -559,22 +586,29 @@ const saveAll = tried(async (dir, only) => {
   saving = true;
   const o = S.settings.out;
   const list = only || (o.all ? S.pages.map((_, i) => i) : [S.page]);
+  // Больше точек по стороне эти форматы не хранят.
+  const most = { webp: 16384, jpg: 65535 }[o.format];
+  const tall = list.map((i) => S.pages[i]).find((p) => Math.max(p.w, p.h) > most);
   const b = $('#save');
+  let to = dir;
   try {
+    if (tall) throw new Error(`Страница ${tall.name} выше ${most} точек, ${o.format === 'webp' ? 'WebP' : 'JPG'} такие не хранит. Выберите ${tall.h > 65535 ? 'PNG' : 'PNG или JPG'}.`);
     await flushAll();
     for (const [n, i] of list.entries()) {
       b.textContent = `${n + 1} из ${list.length}`;
       const typed = only || o.texts;
       const body = typed ? await layers(i) : new Uint8Array();
       const mark = print(i);
-      await api(`page/${i}/export?dir=${encodeURIComponent(dir)}&format=${o.format}&quality=${o.quality}`, body);
+      const file = await mine(`page/${i}/export?dir=${encodeURIComponent(dir)}&format=${o.format}&quality=${o.quality}`, body);
+      if (!file) return;
+      to = file.slice(0, file.lastIndexOf('\\'));
       // Без текста страница сохранена не вся, если он на ней есть.
       if (typed || !texts(i).length) {
         S.pages[i].saved = mark;
-        await api(`page/${i}/saved`, mark);
+        await mine(`page/${i}/saved`, mark);
       }
     }
-    toast(`Сохранено: ${plural(list.length, 'страница', 'страницы', 'страниц')}`, { act: ['Открыть папку', tried(() => api('reveal', dir))], ms: 9000 });
+    toast(`Сохранено: ${plural(list.length, 'страница', 'страницы', 'страниц')}`, { act: ['Открыть папку', tried(() => api('reveal', to))], ms: 9000 });
     return true;
   } finally {
     saving = false;
@@ -709,11 +743,12 @@ $('#compare').onpointerdown = () => {
 el.chapter.onclick = () => {
   const rtl = S.chapter.rtl;
   const turn = (v) => tried(async () => {
+    const fresh = await mine('chapter', { rtl: v });
+    if (!fresh) return;
     S.chapter.rtl = v;
-    await api('chapter', { rtl: v });
-    // Новый порядок чтения нужен местам, где ещё ничего не сделано.
-    S.pages.forEach((p) => !p.cleaned && !p.texts.length && (p.detected = false));
-    await W.detect(S.page, !page().cleaned && !texts().length);
+    S.pages.forEach((p, i) => Object.assign(p, fresh[i]));
+    W.refresh('hint');
+    look();
     toast(v ? 'Читаем справа налево' : 'Читаем слева направо');
   });
   openPop(el.chapter,
@@ -819,7 +854,7 @@ function event(v) {
     else if (fetching) el.update.textContent = `${v.what}: ${p}`;
     return;
   }
-  if (!S.chapter) return;
+  if (!S.chapter || v.c !== S.chapter.id) return;
   if (v.kind === 'reading') {
     if (S.reading) S.reading = `${v.done + 1} из ${v.all}`;
     return paint('hint');
@@ -889,12 +924,15 @@ addEventListener('drop', (e) => e.preventDefault());
   S.settings = firstSettings(state.settings, fonts);
   if (!state.settings.styles) saveSettings();
   listen();
+  // Стили из фотошопа берём сами один раз, дальше — по просьбе из меню стилей.
+  if (!S.settings.typer) await typerStyles(true).catch(console.error);
   // После перехода на новую версию или сбоя движка окно возвращается в ту же главу.
   const q = new URLSearchParams(location.search);
   const back = q.get('back') || (q.has('crash') && state.recent[0]?.id);
   if (state.chapter) enter(state.chapter);
-  else if (back) enter(await api('reopen', back));
-  else startScreen();
+  else if (back) await open('reopen', back);
+  if (!S.chapter) startScreen();
+  if (state.broken) toast('Файл настроек был повреждён, стили и настройки начаты заново. Старый лежит рядом: data\\settings.bad', { bad: true, ms: 20000 });
   if (q.has('from') && q.get('from') !== state.version) toast(`Обновлено до ${state.version}, перезапуск не понадобился`, { ms: 6000 });
   if (q.has('crash')) toast('Движок сбился и запущен заново. Сделанное сохранено.', { bad: true });
   if (window.__TAURI__) history.replaceState(null, '', '/');

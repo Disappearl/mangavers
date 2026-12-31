@@ -114,7 +114,7 @@ async function load(t, layer) {
   t.old = false;
   loading++;
   try {
-    const r = await fetch(`/api/page/${i}/tile?layer=${layer}&x=${t.x}&y=${t.y}&w=${t.w}&h=${t.h}&c=${S.chapter.id}&rev=${layer === 'orig' ? 0 : page().rev}`);
+    const r = await fetch(`/api/page/${i}/tile?layer=${layer}&x=${t.x}&y=${t.y}&w=${t.w}&h=${t.h}&c=${S.chapter.id}&rev=${layer === 'orig' ? page().sum : page().rev}`);
     if (!r.ok) throw new Error('плитка не пришла');
     const img = await createImageBitmap(new ImageData(new Uint8ClampedArray(await r.arrayBuffer()), t.w, t.h));
     if (from === tiles) t.img = img;
@@ -273,7 +273,7 @@ function marks(p) {
   ctx.lineWidth = 2 * px;
   ctx.strokeStyle = BLUE;
   if (scene.numbers) {
-    for (const r of p.regions) {
+    for (const [n, r] of p.regions.entries()) {
       if (r.off) {
         ctx.save();
         ctx.strokeStyle = '#8a9097';
@@ -298,7 +298,7 @@ function marks(p) {
       ctx.font = `600 ${11 * px}px Bahnschrift, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(r.id, cx, cy + px);
+      ctx.fillText(n + 1, cx, cy + px);
     }
   }
   const hot = S.hover && p.regions.find((r) => r.id === S.hover);

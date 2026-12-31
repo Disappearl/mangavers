@@ -1,9 +1,9 @@
 // Панели: сценарий, стили, вид текста, параметры инструмента, лента страниц.
 
-import { $, h, icon, S, api, toast, tried, clamp, texts, selected, styleOf, lookOf, fitOf, page, sorted, saveSettings, saveTexts, reread, curRow, plural } from './state.js';
+import { $, h, icon, S, api, toast, tried, clamp, texts, selected, styleOf, lookOf, fitOf, page, sorted, KEYS, freeKey, saveSettings, saveTexts, reread, curRow, plural } from './state.js';
 import { LOOK, WARPS, allFonts, autoMax, face, findFont } from './draw.js';
 import { redraw, scene, forgetTexts } from './view.js';
-import { newId } from './script.js';
+import { newId, typerSize } from './script.js';
 import * as W from './work.js';
 
 // ---------- всплывающее окно ----------
@@ -155,6 +155,7 @@ const blocks = {
       label: 'Размер', min: 0, max: 120, get: () => look().size, set: (v) => setLook('size', v), show: (v) => v || 'Авто',
       title: '0 — размер подбирается под бабл',
     })),
+    lookRange('Ширина букв', 'width', 50, 150, 1, { show: (v) => `${v}%`, title: 'Меньше 100 — буквы у́же, как в фотошопе' }),
     h('div.tight', { style: { 'justify-content': 'space-between' } },
       h('div.seg', ...[['left', 'По левому краю'], ['center', 'По центру'], ['right', 'По правому краю']].map(([k, t]) => {
         const b = h('button', { title: t, onclick: () => setLook('align', k) }, icon(k));
@@ -269,14 +270,13 @@ function paintStyles() {
   const top = list.scrollTop;
   const make = (s) => {
     const l = { ...LOOK, ...s.look };
-    const k = all.indexOf(s) + 1;
     const name = h('b', { style: { 'font-family': `${face(l.font).css}, var(--ui)`, 'font-weight': l.bold ? 700 : 400, 'font-style': l.italic ? 'italic' : 'normal', 'text-transform': l.caps ? 'uppercase' : 'none' } }, s.name);
     const e = h(`div.style${s.id === S.style ? '.on' : ''}`, {
       role: 'option', tabIndex: 0, 'aria-selected': s.id === S.style,
       onclick: () => W.setStyle(s.id), ondblclick: () => editStyle(e, s),
       onkeydown: (q) => q.key === 'Enter' && W.setStyle(s.id),
-    }, name, s.prefixes[0] && h('em', { style: { '--c': s.tint }, title: 'Префикс в сценарии' }, s.prefixes[0]), k < 10 && h('kbd', `Alt ${k}`),
-      h('button.icon.small', { title: 'Имя, префиксы, папка', onclick: (q) => (q.stopPropagation(), editStyle(q.currentTarget, s)) }, icon('pen')));
+    }, name, s.prefixes[0] && h('em', { style: { '--c': s.tint }, title: 'Префикс в сценарии' }, s.prefixes[0]), s.hot && h('kbd', `Alt ${s.hot}`),
+      h('button.icon.small', { title: 'Имя, шрифт, клавиша, префиксы', onclick: (q) => (q.stopPropagation(), editStyle(q.currentTarget, s)) }, icon('pen')));
     return e;
   };
   const out = [];
@@ -298,6 +298,30 @@ function styleSaved() {
 }
 function editStyle(at, s) {
   const g = S.settings;
+  const r = at instanceof Element ? at.getBoundingClientRect() : null;
+  const spot = r ? { x: r.left, y: r.bottom } : at;
+  const font = h('button.fontpick', { title: 'Шрифт', onclick: () => {
+    closePop();
+    pickFont(spot, s.look.font, (f) => ((s.look.font = f), styleSaved(), editStyle(spot, s)));
+  } }, h('span', { style: { 'font-family': face(s.look.font).css } }, s.look.font || 'Шрифт'), icon('down'));
+  const size = h('input.num', { value: s.look.size || '', placeholder: 'Авто', inputMode: 'numeric', 'aria-label': 'Размер', title: 'Пусто — размер подбирается под бабл', oninput: () => {
+    s.look.size = clamp(Math.round(Number(size.value.replace(',', '.'))) || 0, 0, 480);
+    styleSaved();
+  } });
+  // Занятая клавиша переходит к этому стилю, повторный щелчок её освобождает.
+  const keys = [...KEYS].map((k) => h('button', { onclick: () => {
+    const had = s.hot === k;
+    g.styles.forEach((x) => x.hot === k && (x.hot = undefined));
+    s.hot = had ? undefined : k;
+    markKeys();
+    styleSaved();
+  } }, k));
+  const markKeys = () => keys.forEach((b, i) => {
+    const own = g.styles.find((x) => x.hot === KEYS[i]);
+    b.classList.toggle('on', own === s);
+    b.title = own && own !== s ? `Alt ${KEYS[i]}, сейчас у стиля «${own.name}»` : `Alt ${KEYS[i]}`;
+  });
+  markKeys();
   const name = h('input.txt', { value: s.name, 'aria-label': 'Имя стиля', oninput: () => ((s.name = name.value.trim() || 'Без имени'), styleSaved()) });
   const pre = h('textarea.txt', { value: s.prefixes.join('\n'), 'aria-label': 'Префиксы', oninput: () => ((s.prefixes = pre.value.split(/[\n;]/).map((x) => x.trim()).filter(Boolean)), styleSaved()) });
   const dir = h('button.pick', { onclick: () => {
@@ -312,6 +336,8 @@ function editStyle(at, s) {
   const well = h('label.color', { style: { background: s.tint } }, tint);
   const main = h('input', { type: 'checkbox', checked: g.main === s.id, onchange: () => ((g.main = main.checked ? s.id : g.styles[0].id), styleSaved()) });
   openPop(at, h('div.form', name,
+    h('div.f.wide', 'Шрифт', font), h('div.f.wide', 'Размер', size),
+    h('p', 'Клавиша: Alt и цифра ставит этот стиль строке или выделенной реплике.'), h('div.seg.keys', ...keys),
     h('p', 'Префиксы: с чего начинается строка сценария, чтобы реплика взяла этот стиль. По одному на строку.'), pre,
     h('div.f.wide', 'Метка', well), h('div.f.wide', 'Папка', dir),
     h('label.check', main, 'Для реплик без префикса'),
@@ -321,9 +347,10 @@ function editStyle(at, s) {
   name.focus();
 }
 function addStyle(from) {
-  const s = { ...structuredClone(from), id: newId(), name: `${from.name} 2`, prefixes: [] };
+  const s = { ...structuredClone(from), id: newId(), name: `${from.name} 2`, prefixes: [], hot: freeKey() };
   S.settings.styles.splice(S.settings.styles.indexOf(from) + 1, 0, s);
-  W.setStyle(s.id);
+  // Строку и выделенную реплику не трогаем: новый стиль ещё не настроен.
+  S.style = s.id;
   styleSaved();
   requestAnimationFrame(() => editStyle($('#style-list .on') || $('#style-add'), s));
 }
@@ -377,7 +404,8 @@ $('#style-more').onclick = (e) => {
       styleSaved();
     }, { ico: 'trash', note: 'стили останутся' }),
     h('hr'),
-    item('Импорт из TyperTools или TypeR', () => {
+    item('Взять из TyperTools в фотошопе', tried(typerStyles), { ico: 'sync' }),
+    item('Импорт из файла TyperTools или TypeR', () => {
       const f = h('input', { type: 'file', accept: '.json', onchange: tried(async () => importStyles(JSON.parse(await f.files[0].text()))) });
       f.click();
     }, { ico: 'open', note: '.json' }),
@@ -387,7 +415,16 @@ $('#style-more').onclick = (e) => {
     }), { ico: 'save' }));
 };
 
-/** Библиотека TyperTools / TypeR или наша собственная. */
+/** Стили прямо из установленного TyperTools; quiet — молчать, если его нет. */
+export async function typerStyles(quiet) {
+  const d = await api('typertools');
+  if (d?.styles?.length) {
+    S.settings.typer = true;
+    importStyles(d);
+  } else if (!quiet) toast('Стилей TyperTools на этом компьютере нет');
+}
+
+/** Библиотека TyperTools / TypeR или наша собственная. Стиль с тем же именем в той же папке обновляется. */
 export function importStyles(d) {
   const src = d.styles || d.exportedStyles;
   if (!Array.isArray(src) || !src.length) throw new Error('В этом файле нет стилей TyperTools, TypeR или Чистовика.');
@@ -400,6 +437,7 @@ export function importStyles(d) {
     ids.set(f.id, have.id);
   }
   const lost = new Set();
+  let fresh = 0;
   for (const s of src) {
     let l = s.look;
     if (!l) {
@@ -412,17 +450,27 @@ export function importStyles(d) {
       const hex = (v) => Math.round(clamp(v ?? 0, 0, 255)).toString(16).padStart(2, '0');
       const st = s.stroke;
       l = {
+        ...typerSize(q, s.textProps?.typeUnit),
         font: f?.name || q.fontPostScriptName || '', bold: !!q.syntheticBold, italic: !!q.syntheticItalic,
         caps: /allCaps/i.test(q.fontCaps || ''), align: par.alignment || par.align || 'center',
         color: `#${hex(c.red)}${hex(c.green ?? c.grain)}${hex(c.blue)}`, track: Math.round((q.tracking || 0) / 5) / 2,
         ...(st?.enabled && st.size ? { stroke: st.size, strokeC: `#${hex(st.color?.r ?? st.color?.red ?? 255)}${hex(st.color?.g ?? st.color?.green ?? 255)}${hex(st.color?.b ?? st.color?.blue ?? 255)}` } : {}),
       };
     }
-    g.styles.push({ id: newId(), name: s.name || 'Стиль', folder: ids.get(s.folder || (d.exportedStyles && 'one')) || '', prefixes: s.prefixes || [], tint: s.prefixColor || s.tint || '#d8dadd', look: l });
+    const [name, folder] = [s.name || 'Стиль', ids.get(s.folder || (d.exportedStyles && 'one')) || ''];
+    const old = g.styles.find((x) => x.name === name && x.folder === folder);
+    if (old) {
+      old.look = l;
+      if (s.prefixes?.length) old.prefixes = s.prefixes;
+      continue;
+    }
+    fresh++;
+    g.styles.push({ id: newId(), name, folder, prefixes: s.prefixes || [], tint: s.prefixColor || s.tint || '#d8dadd', look: l, hot: freeKey() });
   }
   if (Array.isArray(d.ignoreLinePrefixes) && d.ignoreLinePrefixes.length) g.ignore = [...new Set([...g.ignore, ...d.ignoreLinePrefixes])];
   styleSaved();
-  toast(`Добавлено: ${plural(src.length, 'стиль', 'стиля', 'стилей')}${lost.size ? `. Не установлены шрифты: ${[...lost].slice(0, 4).join(', ')}` : ''}`, { ms: 7000 });
+  const again = src.length - fresh;
+  toast(`${d.styles && !d.chistovik ? 'TyperTools: ' : ''}${[fresh && `добавлено ${plural(fresh, 'стиль', 'стиля', 'стилей')}`, again && `обновлено ${again}`].filter(Boolean).join(', ')}${lost.size ? `. Не установлены шрифты: ${[...lost].slice(0, 4).join(', ')}` : ''}`, { ms: 7000 });
 }
 
 // ---------- сценарий ----------
@@ -430,6 +478,12 @@ export function importStyles(d) {
 const TAIL = '<svg viewBox="0 0 23 19"><path d="M0 2C8 4 14 8 22 17 13 16 6 15 0 13Z"/><path d="M0 2C8 4 14 8 22 17 13 16 6 15 0 13"/></svg>';
 let go = () => {};
 export const setGo = (f) => (go = f);
+
+/** Выбор стиля для одной строки сценария. */
+function pickStyle(at, r, now) {
+  openPop(at, r.own && item(r.prefix ? 'Снова по префиксу' : 'Снова обычный', () => W.setRowStyle(r.id, null), { ico: 'back' }), r.own && h('hr'),
+    ...sorted().map((s) => item(s.name, () => W.setRowStyle(r.id, s.id), { on: s === now, note: s.hot && `Alt ${s.hot}` })));
+}
 
 function paintRows() {
   const box = $('#rows');
@@ -443,13 +497,14 @@ function paintRows() {
     if (r.kind === 'page') return h('div.row.page', `Страница ${r.page}`);
     if (r.kind === 'note') return h('div.row.note', h('i'), h('p', r.text));
     const cur = r.id === S.cur;
-    const s = styleOf(r.style || (cur ? S.style : S.settings.main));
+    const s = styleOf(r.set || r.style);
+    const usual = s.id === S.settings.main;
     const l = { ...LOOK, ...s.look };
     const e = h(`div.row${cur ? '.cur' : ''}${r.at !== undefined ? '.done' : ''}`, {
       role: 'option', 'aria-selected': cur, title: r.at !== undefined ? `Уже стоит на странице ${r.at + 1}. Щелчок выберет её снова` : 'Щелчок выберет эту реплику',
       onclick: () => W.pick(r.id),
     }, h('i', String(r.n)), h('p', { style: { 'font-family': `${face(l.font).css}, var(--ui)`, 'text-transform': l.caps ? 'uppercase' : 'none', 'font-weight': l.bold ? 700 : 400, 'font-style': l.italic ? 'italic' : 'normal' } },
-      r.style && r.style !== S.settings.main && h('u', { style: { background: s.tint }, title: s.name }), r.text,
+      h('button.tag', { title: `Стиль «${s.name}». Щелчок выберет другой для этой строки`, onclick: (ev) => (ev.stopPropagation(), pickStyle(ev.currentTarget, r, s)) }, h('u', { style: { background: s.tint } }), !usual && s.name), r.text,
       cur && r.at !== undefined && h('button.where', { onclick: (ev) => (ev.stopPropagation(), W.showPlaced(r, go)) }, `Показать на странице ${r.at + 1}`)));
     if (cur) e.insertAdjacentHTML('beforeend', TAIL);
     return e;

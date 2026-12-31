@@ -26,6 +26,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let dev = args.iter().any(|a| a == "--dev");
+    update::keep_models();
     let root = near_exe("models").parent().map(Path::to_path_buf).unwrap_or_default();
     let data = arg("--data").map(PathBuf::from).unwrap_or_else(|| root.join("data"));
     let app = Arc::new(App::new(data, near_exe("ui"), root.join("fonts")));
@@ -53,7 +54,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             a.halt();
-            a.flush();
+            let _ = a.flush();
             std::process::exit(0);
         });
     }

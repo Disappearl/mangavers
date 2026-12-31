@@ -1,6 +1,6 @@
 // Действия над страницей: клин, расстановка реплик, правка текста, отмена.
 
-import { S, api, toast, tried, page, texts, selected, styleOf, lookOf, saveTexts, saveChapter, reread, curRow, nextFree, pageNo, plural } from './state.js';
+import { S, api, mine, toast, tried, page, texts, selected, styleOf, lookOf, saveTexts, saveChapter, reread, curRow, nextFree, pageNo, plural } from './state.js';
 import { redraw, scene, stale, reveal } from './view.js';
 import { shapeOf } from './fit.js';
 import { newId, halves, glue } from './script.js';
@@ -33,8 +33,7 @@ function back(i, s) {
 }
 
 /** Меняет тексты и запоминает, как было. Одинаковые правки подряд (ползунок, перетаскивание) — один шаг. */
-export function change(f, tag = '') {
-  const i = S.page;
+export function change(f, tag = '', i = S.page) {
   const h = past(i);
   const top = h.undo.at(-1);
   const same = tag && top?.tag === tag && Date.now() - top.at < 900;
@@ -52,21 +51,33 @@ export function change(f, tag = '') {
 }
 
 export const step = tried(async (undo) => {
-  const i = S.page;
+  const [i, c] = [S.page, S.chapter.id];
+  const engine = () => mine(`page/${i}/${undo ? 'undo' : 'redo'}`, 0, c);
   const h = past(i);
   const e = (undo ? h.undo : h.redo).pop();
   if (!e) {
     // После перезапуска окна история картинки ещё жива в движке.
-    const v = await api(`page/${i}/${undo ? 'undo' : 'redo'}`, 0);
+    const v = await engine();
     if (v) took(v);
     else toast(undo ? 'Отменять больше нечего' : 'Возвращать нечего');
     return refresh('hint');
   }
-  (undo ? h.redo : h.undo).push(e);
+  const to = undo ? 'redo' : 'undo';
+  h[to].push(e);
+  const line = e.own && S.script.find((r) => r.id === e.own[0]);
+  if (line) line.style = e.own[undo ? 1 : 2];
   if (e.before) back(i, undo ? e.before : e.after);
   refresh('rows', 'look', 'hint');
   await e.wait;
-  if (e.px) took(await api(`page/${i}/${undo ? 'undo' : 'redo'}`, 0));
+  if (e.px && S.chapter?.id === c) {
+    const v = await engine();
+    if (v) took(v);
+    // Движок помнит правки картинки только у последних открытых страниц.
+    else if (S.chapter?.id === c) {
+      h[to] = h[to].filter((x) => x !== e || x.before);
+      toast('Картинку этой страницы отменить уже нельзя. Верните место инструментом «Вернуть».', { ms: 7000 });
+    }
+  }
   refresh('rows', 'look', 'hint');
 });
 
@@ -87,10 +98,10 @@ let line = Promise.resolve();
 function px(entry, mark, path, body) {
   scene.pending.push(mark);
   redraw();
-  const i = S.page;
+  const [i, c] = [S.page, S.chapter.id];
   const run = line.then(async () => {
     try {
-      const v = await api(`page/${i}/${path}`, body);
+      const v = await mine(`page/${i}/${path}`, body, c);
       entry.px = !!v;
       took(v);
       // Растр держится, пока не приедут свежие плитки.
@@ -136,7 +147,7 @@ export const detect = tried(async (i = S.page, again = false) => {
   if (!p || (known(p) && !again) || p.finding) return;
   p.finding = true;
   try {
-    took2(i, await api(`page/${i}/detect${again ? '?again=1' : ''}`, 0));
+    took2(i, await mine(`page/${i}/detect${again ? '?again=1' : ''}`, 0));
   } finally {
     p.finding = false;
   }
@@ -148,12 +159,12 @@ export const setOff = tried(async (r, off) => {
   r.off = off;
   if (S.hover === r.id) S.hover = null;
   refresh('rows', 'strip', 'hint', 'opts');
-  await api(`page/${S.page}/off`, { id: r.id, off });
+  await mine(`page/${S.page}/off`, { id: r.id, off });
   toast(off ? (t ? 'Место отключено, реплика вернулась в список' : 'Место отключено, реплики сюда не встанут') : 'Место снова включено');
 });
 export function took2(i, regions) {
   const p = S.pages[i];
-  if (!p) return;
+  if (!p || !regions) return;
   p.regions = regions;
   p.detected = true;
   if (i === S.page) refresh('opts', 'hint');
@@ -164,7 +175,7 @@ export function took2(i, regions) {
 export const textOf = (r) => texts().find((t) => t.region === r.id);
 
 function put(row, box, region, text = row.text) {
-  const style = row.style ? styleOf(row.style) : styleOf(S.style);
+  const style = styleOf(row.style);
   const t = { id: newId(), text, row: row.id, region: region ?? null, style: style.id,
     // Звук занимает своё место целиком, ограничение кегля речи его не касается.
     big: page().regions.some((r) => r.id === region && r.kind === 'sfx') || undefined,
@@ -178,7 +189,7 @@ export function setCur(id) {
   S.armed = false;
   S.cur = id ?? null;
   const r = curRow();
-  if (r) S.style = r.style || S.settings.main || S.settings.styles[0].id;
+  if (r) S.style = styleOf(r.style).id;
   saveChapter();
   refresh('rows', 'styles', 'look', 'hint');
 }
@@ -205,7 +216,7 @@ export function replaceText(t) {
   const row = curRow();
   const old = t.row;
   change(() => {
-    const style = (row.style ? styleOf(row.style) : styleOf(S.style)).id;
+    const style = styleOf(row.style).id;
     if (style !== t.style) t.look = {};
     Object.assign(t, { text: row.text, row: row.id, style });
     S.sel = [];
@@ -254,7 +265,7 @@ export function useFrame([a, b, c, d]) {
   const row = curRow();
   const box = { x: (a + c) / 2, y: (b + d) / 2, w: Math.abs(c - a), h: Math.abs(d - b), shape: null };
   change(() => {
-    const t = row ? put(row, box) : put({ text: 'Текст', id: null, style: null }, box);
+    const t = row ? put(row, box) : put({ text: 'Текст', id: null, style: S.style }, box);
     S.sel = [t.id];
   });
   if (row) {
@@ -270,8 +281,8 @@ async function bySense(i, rows, open, loud) {
   S.reading = true;
   refresh('hint');
   try {
-    const r = await api(`page/${i}/fit`, { lines: bits.map((b) => ({ text: b.text, loud: loud(b.row) })), spots: open.map((o) => o.id) });
-    return glue(bits, new Map(r.pairs.map(([n, id]) => [n, open.find((o) => o.id === id)])));
+    const r = await mine(`page/${i}/fit`, { lines: bits.map((b) => ({ text: b.text, loud: loud(b.row) })), spots: open.map((o) => o.id) });
+    return r && glue(bits, new Map(r.pairs.map(([n, id]) => [n, open.find((o) => o.id === id)])));
   } finally {
     S.reading = null;
     refresh('hint');
@@ -286,8 +297,9 @@ export const placeAll = tried(async (sense) => {
   const free = S.rows.filter((r) => r.kind === 'line' && r.at === undefined);
   const paged = S.rows.some((r) => r.kind === 'page');
   const from = S.rows.findIndex((r) => r.id === S.cur);
-  const rows = paged ? free.filter((r) => r.page === pageNo(i)) : free.filter((r) => S.rows.indexOf(r) >= Math.max(0, from));
-  if (!rows.length) return toast(!S.script.length ? 'Сначала вставьте текст перевода' : paged ? `В сценарии нет свободных реплик для страницы ${pageNo(i)}` : 'Свободных реплик не осталось');
+  const no = pageNo(i);
+  const rows = paged ? free.filter((r) => r.page === no) : free.filter((r) => S.rows.indexOf(r) >= Math.max(0, from));
+  if (!rows.length) return toast(!S.script.length ? 'Сначала вставьте текст перевода' : paged ? `В сценарии нет свободных реплик для страницы ${no}` : 'Свободных реплик не осталось');
   const open = page().regions.filter((r) => !r.off && !textOf(r));
   // Звуки ложатся на звуки, речь — в баблы и подписи: так одна лишняя строка не сдвинет всю страницу.
   const loud = (r) => /звук|sfx|sound/i.test(styleOf(r.style)?.name || '');
@@ -297,7 +309,7 @@ export const placeAll = tried(async (sense) => {
     // Сценарий без номеров страниц может быть на всю главу, а сюда подходит только ближайшее.
     const near = paged ? rows : rows.slice(0, open.length + 6);
     const found = await bySense(i, near, open, loud);
-    if (S.page !== i) return;
+    if (!found || S.page !== i) return;
     if (!found.length) return toast(paged ? 'Похоже, реплики под этим номером от другой страницы' : 'Похоже, этот текст от другой страницы', { act: ['Разложить по порядку', () => placeAll(false)], ms: 9000 });
     left = paged ? near.length - new Set(found.map((f) => f.row)).size : 0;
     pairs = found.map((f) => [f.row, f.spot, f.text]);
@@ -374,8 +386,9 @@ export function editText(value) {
   redraw();
 }
 export function setStyle(id) {
-  S.style = id;
   const list = selected();
+  if (!list.length && curRow()) return setRowStyle(S.cur, id);
+  S.style = id;
   if (list.length) {
     change(() => list.forEach((t) => {
       t.style = id;
@@ -383,6 +396,23 @@ export function setStyle(id) {
     }));
   }
   reread();
+  refresh('styles', 'look', 'hint', 'rows');
+}
+/** Стиль одной строки сценария, null — снова по префиксу. Если реплика уже стоит на странице, меняется и там. */
+export function setRowStyle(id, style) {
+  const line = S.script.find((r) => r.id === id);
+  const own = [id, line.style, style || undefined];
+  line.style = own[2];
+  reread();
+  const row = S.rows.find((r) => r.id === id);
+  const to = styleOf(row.style).id;
+  change(() => {
+    texts(row.at).forEach((t) => t.row === id && Object.assign(t, { style: to, look: {} }));
+    if (id === S.cur) S.style = to;
+  }, '', row.at);
+  // Отмена возвращает стиль и строке сценария.
+  past(row.at).undo.at(-1).own = own;
+  saveChapter();
   refresh('styles', 'look', 'hint', 'rows');
 }
 

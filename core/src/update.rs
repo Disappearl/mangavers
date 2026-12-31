@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -110,13 +111,18 @@ fn unpack(zip: &Path, home: &Path, version: &str) -> Result<()> {
         std::fs::remove_dir_all(&tmp)?;
     }
     zip::ZipArchive::new(std::fs::File::open(zip)?)?.extract(&tmp).context("архив обновления не распаковался")?;
-    if !tmp.join("chistovik-core.exe").is_file() || !tmp.join("ui").join("index.html").is_file() {
+    let whole = |d: &Path| d.join("chistovik-core.exe").is_file() && d.join("ui").join("index.html").is_file();
+    if !whole(&tmp) {
         bail!("в обновлении не хватает файлов");
     }
-    if !to.exists() {
-        std::fs::rename(&tmp, &to)?;
+    // Целую версию не трогаем, она может уже работать. А из сломанной программу и не запустить: ставим заново.
+    if whole(&to) {
+        return Ok(std::fs::remove_dir_all(&tmp)?);
     }
-    Ok(())
+    if to.exists() {
+        std::fs::remove_dir_all(&to)?;
+    }
+    Ok(std::fs::rename(&tmp, &to)?)
 }
 
 /// Какую версию велено запускать; отличается от нашей — пора переходить.
@@ -167,6 +173,7 @@ fn fetch(url: &str, to: &Path, size: u64, sha256: &str, tick: impl Fn(f32)) -> R
             tick(share);
         }
     }
+    file.sync_all()?;
     drop(file);
     if got != size || hex(&hash.finalize()) != sha256 {
         let _ = std::fs::remove_file(&tmp);
@@ -174,6 +181,23 @@ fn fetch(url: &str, to: &Path, size: u64, sha256: &str, tick: impl Fn(f32)) -> R
     }
     std::fs::rename(&tmp, to)?;
     Ok(())
+}
+
+/// Модели живут рядом с программой, а не в папке версии: её обновление стирает.
+/// Установщик до 0.2.1 папку models не делал, и модели скачались внутрь версии — забираем их оттуда.
+pub fn keep_models() {
+    let Ok(home) = home() else { return };
+    let to = home.with_file_name("models");
+    let _ = std::fs::create_dir_all(&to);
+    let versions: Vec<PathBuf> = std::fs::read_dir(&home).into_iter().flatten().flatten().map(|e| e.path().join("models")).filter(|d| d.is_dir()).collect();
+    for s in SPECS.iter().filter(|s| !to.join(s.file).exists()) {
+        for from in versions.iter().map(|d| d.join(s.file)).filter(|f| f.is_file()) {
+            // Второе имя того же файла: места не занимает, и прежняя версия своих моделей не теряет.
+            if std::fs::hard_link(&from, to.join(s.file)).or_else(|_| std::fs::rename(&from, to.join(s.file))).is_ok() {
+                break;
+            }
+        }
+    }
 }
 
 pub fn models() -> Value {
@@ -188,6 +212,9 @@ pub fn models() -> Value {
 }
 
 pub fn fetch_models(app: &App, extra: bool) -> Result<()> {
+    // Вторая просьба ждёт первую и видит уже скачанное.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = near_exe("models");
     for s in SPECS.iter().filter(|s| extra || !s.extra) {
         if !std::fs::metadata(dir.join(s.file)).is_ok_and(|m| m.len() == s.size) {
@@ -206,6 +233,27 @@ mod tests {
     fn only_a_newer_version_counts() {
         assert!(newer("0.2.0", "0.1.9") && newer("0.10.0", "0.9.0"));
         assert!(!newer("0.1.0", "0.1.0") && !newer("0.0.9", "0.1.0") && !newer("мусор", "0.1.0") && !newer("../1.0.0", "0.1.0"));
+    }
+
+    #[test]
+    fn a_broken_version_is_replaced_and_a_whole_one_is_left_alone() {
+        let home = std::env::temp_dir().join(format!("chistovik-unpack-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("1.0.0")).unwrap();
+        let zip = home.join("u.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        for f in ["chistovik-core.exe", "ui/index.html"] {
+            z.start_file(f, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, b"new").unwrap();
+        }
+        z.finish().unwrap();
+        let exe = home.join("1.0.0").join("chistovik-core.exe");
+        unpack(&zip, &home, "1.0.0").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        std::fs::write(&exe, "works").unwrap();
+        unpack(&zip, &home, "1.0.0").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"works");
+        assert!(!home.join("1.0.0.new").exists());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

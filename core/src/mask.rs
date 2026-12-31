@@ -90,7 +90,6 @@ impl Mask {
         out
     }
 
-    /// Стирает прямоугольник [x0, y0, x1, y1) страницы.
     /// Оставляет только то, что внутри прямоугольника.
     pub fn clip(&mut self, b: [i32; 4]) {
         let (x0, y0, w) = (self.x, self.y, self.w.max(1));
@@ -100,6 +99,7 @@ impl Mask {
         }
     }
 
+    /// Стирает прямоугольник [x0, y0, x1, y1) страницы.
     pub fn cut(&mut self, b: [i32; 4]) {
         for y in (b[1] - self.y).max(0)..(b[3] - self.y).min(self.h as i32) {
             for x in (b[0] - self.x).max(0)..(b[2] - self.x).min(self.w as i32) {

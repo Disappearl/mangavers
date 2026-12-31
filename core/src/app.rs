@@ -1,7 +1,7 @@
 //! Состояние программы: открытая глава, страницы в памяти, сети, события для окна.
 
 use crate::mask::{polygon, stroke, Mask};
-use crate::models::{Net, SPECS};
+use crate::models::{near_exe, Net, SPECS};
 use crate::project::{read_rgb, PageData, PageMeta, Project};
 use crate::read::Reader;
 use crate::sense::{self, Line, Sense, Spot};
@@ -15,11 +15,13 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 /// Сколько страниц держать в памяти.
 const KEEP: usize = 6;
+/// Через сколько снова пробовать записать страницу, если диск не взял.
+const RETRY: Duration = Duration::from_secs(30);
 const UNDO_STEPS: usize = 60;
 const UNDO_BYTES: usize = 400 << 20;
 
@@ -48,6 +50,8 @@ pub struct App {
     pub ui: PathBuf,
     pub fonts: PathBuf,
     project: Mutex<Option<Project>>,
+    /// Пока страница в работе, главу не сменить: иначе баблы и клин одной главы попадут в другую.
+    door: RwLock<()>,
     saving: Mutex<()>,
     slots: Mutex<HashMap<usize, Slot>>,
     nets: Mutex<Nets>,
@@ -85,9 +89,6 @@ pub struct Batch {
     pub free: bool,
     #[serde(default)]
     pub sfx: bool,
-    /// Только найти баблы, ничего не чистить.
-    #[serde(default)]
-    pub only_find: bool,
 }
 
 impl App {
@@ -97,6 +98,7 @@ impl App {
             ui,
             fonts,
             project: Mutex::default(),
+            door: RwLock::default(),
             saving: Mutex::default(),
             slots: Mutex::default(),
             nets: Mutex::default(),
@@ -111,7 +113,9 @@ impl App {
 
     // ---------- события ----------
 
-    pub fn emit(&self, v: Value) {
+    pub fn emit(&self, mut v: Value) {
+        // Окно могло уже открыть другую главу.
+        v["c"] = json!(lock(&self.project).as_ref().map(|p| p.id.as_str()));
         let mut e = lock(&self.events);
         e.0 += 1;
         let n = e.0;
@@ -157,6 +161,15 @@ impl App {
         self.with(|p| p.save(&self.data))?
     }
 
+    /// Впускает к страницам главы `id` и не даёт сменить её, пока работа не кончится.
+    pub fn here(&self, id: &str) -> Result<RwLockReadGuard<'_, ()>> {
+        let door = self.door.read().unwrap_or_else(|e| e.into_inner());
+        if self.with(|p| p.id != id)? {
+            bail!("Уже открыта другая глава.");
+        }
+        Ok(door)
+    }
+
     pub fn open(&self, paths: &[PathBuf]) -> Result<Project> {
         self.enter(|| Project::open(&self.data, paths))
     }
@@ -170,28 +183,46 @@ impl App {
             if !p.pages.iter().any(|m| m.path.is_file()) {
                 bail!("Файлы этой главы перенесли или удалили: {}", p.dir.display());
             }
+            p.note = p.renew().unwrap_or_default();
             p.save(&self.data)?;
             Ok(p)
         })
     }
 
     fn enter(&self, f: impl FnOnce() -> Result<Project>) -> Result<Project> {
+        let _door = self.door.write().unwrap_or_else(|e| e.into_inner());
         self.halt();
-        self.flush();
+        self.flush()?;
         let mut p = f()?;
         if p.forget_lost(&self.data) {
             p.save(&self.data)?;
         }
+        let _one = lock(&self.saving);
         lock(&self.slots).clear();
         *lock(&self.project) = Some(p.clone());
         Ok(p)
     }
 
-    pub fn close(&self) {
+    pub fn close(&self) -> Result<()> {
+        let _door = self.door.write().unwrap_or_else(|e| e.into_inner());
         self.halt();
-        self.flush();
+        self.flush()?;
+        let _one = lock(&self.saving);
         lock(&self.slots).clear();
         *lock(&self.project) = None;
+        Ok(())
+    }
+
+    /// Удаляет начатую главу вместе с клином. Файлы самой главы лежат не у нас, их это не касается.
+    pub fn forget(&self, id: &str) -> Result<()> {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            bail!("Неверный номер главы.");
+        }
+        let _door = self.door.write().unwrap_or_else(|e| e.into_inner());
+        if self.current().is_some_and(|p| p.id == id) {
+            bail!("Эта глава сейчас открыта.");
+        }
+        Ok(std::fs::remove_dir_all(Project::folder(&self.data, id))?)
     }
 
     /// Останавливает работу над главой и ждёт, пока текущая страница закончится.
@@ -223,10 +254,9 @@ impl App {
                 .filter_map(|(k, v)| v.try_lock().ok().and_then(|g| g.as_ref().map(|d| (*k, d.used))))
                 .min_by_key(|(_, t)| *t);
             if let Some((k, _)) = old {
-                if let Some(v) = s.remove(&k) {
-                    if let Some(d) = lock(&v).as_mut() {
-                        self.store(k, d);
-                    }
+                // Не записалась — остаётся в памяти: это единственная копия клина.
+                if lock(&s[&k]).as_mut().is_none_or(|d| self.store(k, d)) {
+                    s.remove(&k);
                 }
             }
         }
@@ -257,10 +287,15 @@ impl App {
         f(d)
     }
 
-    fn store(&self, i: usize, d: &mut PageData) {
-        if d.dirty && self.write_clean(i, &d.img) {
-            d.dirty = false;
+    /// Записывает клин страницы, если он изменился. false — не вышло.
+    fn store(&self, i: usize, d: &mut PageData) -> bool {
+        if d.dirty {
+            d.dirty = !self.write_clean(i, &d.img);
+            if d.dirty {
+                d.used = Instant::now() + RETRY;
+            }
         }
+        !d.dirty
     }
 
     fn write_clean(&self, i: usize, img: &RgbImage) -> bool {
@@ -295,22 +330,25 @@ impl App {
             if !self.write_clean(i, &img) {
                 if let Some(d) = lock(&s).as_mut() {
                     d.dirty = true;
-                    d.used = Instant::now() + Duration::from_secs(30);
+                    d.used = Instant::now() + RETRY;
                 }
             }
         }
     }
 
     /// Записывает на диск всё несохранённое.
-    pub fn flush(&self) {
+    pub fn flush(&self) -> Result<()> {
         let _one = lock(&self.saving);
         let all: Vec<(usize, Slot)> = lock(&self.slots).iter().map(|(k, v)| (*k, v.clone())).collect();
+        let mut safe = true;
         for (i, s) in all {
-            if let Some(d) = lock(&s).as_mut() {
-                self.store(i, d);
-            }
+            safe &= lock(&s).as_mut().is_none_or(|d| self.store(i, d));
         }
         let _ = self.save();
+        if !safe {
+            bail!("Клин не записался на диск. Проверьте, есть ли место, и попробуйте ещё раз.");
+        }
+        Ok(())
     }
 
     // ---------- сети ----------
@@ -320,7 +358,8 @@ impl App {
         let mut n = lock(&self.nets);
         n.used = Some(Instant::now());
         match f(&mut n) {
-            Err(e) if !n.cpu && [&n.detector, &n.letters, &n.lama].iter().any(|x| x.as_ref().is_some_and(|x| x.gpu)) => {
+            // Модель ещё не скачана — видеокарта ни при чём.
+            Err(e) if !n.cpu && SPECS[..3].iter().all(|s| near_exe("models").join(s.file).is_file()) && [&n.detector, &n.letters, &n.lama].iter().any(|x| x.as_ref().is_some_and(|x| x.gpu)) => {
                 eprintln!("видеокарта не справилась, повторяю на процессоре: {e}");
                 *n = Nets { cpu: true, used: n.used, ..Default::default() };
                 self.emit(json!({ "kind": "device", "gpu": false }));
@@ -393,7 +432,6 @@ impl App {
             Ok((found, vision::letter_map(letters(n)?, &img)?))
         })?;
         let mut regions = vision::regions(&img, &found, &map);
-        vision::sort_reading(&mut regions, rtl);
         margin::mark(&img, rtl, &mut regions);
         if let Some(dir) = map_file.parent() {
             std::fs::create_dir_all(dir)?;
@@ -403,9 +441,15 @@ impl App {
             d.map = Some(map);
             Ok(())
         })?;
-        self.with(|p| {
-            p.pages[i].regions = regions.clone();
-            p.pages[i].detected = true;
+        let regions = self.with(|p| {
+            let (rtl, m) = (p.rtl, &mut p.pages[i]);
+            // Пока сеть думала, эту же страницу мог найти и начать чистить автоклин.
+            if again || !m.detected {
+                vision::sort_reading(&mut regions, rtl);
+                vision::number(&mut regions, &m.regions);
+                (m.regions, m.detected) = (regions, true);
+            }
+            m.regions.clone()
         })?;
         self.save()?;
         self.emit(json!({ "kind": "regions", "page": i, "regions": regions }));
@@ -414,9 +458,10 @@ impl App {
 
     fn need_map(&self, i: usize, d: &mut PageData) -> Result<()> {
         if d.map.is_none() {
-            let f = self.with(|p| p.map_file(&self.data, i))?;
+            let (f, known) = self.with(|p| (p.map_file(&self.data, i), p.pages[i].detected))?;
             let map = match image::open(&f) {
-                Ok(m) if (m.width(), m.height()) == d.orig.dimensions() => m.into_luma8(),
+                // Пока места не найдены, карта на диске может быть от прежнего файла страницы.
+                Ok(m) if known && (m.width(), m.height()) == d.orig.dimensions() => m.into_luma8(),
                 _ => self.nets(|n| vision::letter_map(letters(n)?, &d.orig))?,
             };
             d.map = Some(map);
@@ -467,6 +512,18 @@ impl App {
         self.save()?;
         self.emit(v.clone());
         Ok(v)
+    }
+
+    /// Меняет направление чтения.
+    pub fn turn(&self, rtl: bool) -> Result<()> {
+        self.with(|p| {
+            p.rtl = rtl;
+            for m in &mut p.pages {
+                vision::sort_reading(&mut m.regions, rtl);
+                // Рекламу на полях ищем только у манги: где работы ещё нет, посмотрим страницу заново.
+                m.detected &= m.worked();
+            }
+        })
     }
 
     /// Включает или отключает место для реплик.
@@ -539,16 +596,23 @@ impl App {
         let mid_there = sense.mid(&said.iter().map(|s| s.text.as_str()).collect::<String>())?;
         let sure = |l: usize, s: usize| there[s].iter().map(|t| sense::clear(&ours[l], &mid_ours, t, &mid_there)).fold(-1.0, f32::max);
         let pairs = sense::fit(&near, lines, &said).into_iter().map(|(l, s)| (l, s, sure(l, s))).collect();
-        let pairs: Vec<Value> = sense::sift(pairs, lines.len()).into_iter().map(|(l, s, n)| json!([l, spots[s].id, (n * 100.0).round() as i32])).collect();
-        Ok(json!({ "pairs": pairs, "words": words }))
+        let pairs: Vec<Value> = sense::sift(pairs, lines.len()).into_iter().map(|(l, s, _)| json!([l, spots[s].id])).collect();
+        Ok(json!({ "pairs": pairs }))
     }
 
     pub fn clean(&self, i: usize, ids: &[u32], engine: &str, by: &str) -> Result<Value> {
-        let all = self.meta(i)?.regions;
-        let list: Vec<Region> = all.iter().filter(|r| ids.contains(&r.id)).cloned().collect();
+        let mut all = self.meta(i)?.regions;
         self.page(i, |d| {
             self.need_map(i, d)?;
             let map = d.map.as_ref().expect("карта букв загружена");
+            all.iter_mut().filter(|r| ids.contains(&r.id)).for_each(|r| clean::study(&d.orig, map, r));
+            let list: Vec<Region> = all.iter().filter(|r| ids.contains(&r.id)).cloned().collect();
+            // Чистим второй раз — начинаем с оригинала: прошлая заливка могла лечь на рисунок.
+            let again: Vec<Mask> = list
+                .iter()
+                .filter(|r| r.cleaned && r.margin != Some(true))
+                .map(|r| clean::wipe_mask(&d.orig, map, &Region { flat: true, ..r.clone() }, &all, 0))
+                .collect();
             let mut flat: Vec<(Mask, [u8; 3])> = vec![];
             let mut hard: Vec<Mask> = vec![];
             let edge = if engine != "lama" && list.iter().any(|r| r.margin == Some(true)) { margin::look(&d.orig) } else { None };
@@ -568,11 +632,14 @@ impl App {
                 }
             }
             let marks: Vec<(u32, bool)> = list.iter().map(|r| (r.id, true)).collect();
-            let Some(b) = flat.iter().map(|f| &f.0).chain(&hard).filter_map(Mask::bbox).reduce(union) else {
+            let Some(b) = flat.iter().map(|f| &f.0).chain(&hard).chain(&again).filter_map(Mask::bbox).reduce(union) else {
                 self.mark(i, &marks)?;
                 return Ok(Value::Null);
             };
-            self.edit(i, d, b, &marks, by, |d| self.wipe(d, &flat, &hard, &all))
+            self.edit(i, d, b, &marks, by, |d| {
+                again.iter().for_each(|m| clean::reveal(&mut d.img, &d.orig, m));
+                self.wipe(d, &flat, &hard, &all)
+            })
         })
     }
 
@@ -588,7 +655,7 @@ impl App {
                 hole.or(m);
             }
             self.nets(|n| clean::inpaint(lama(n)?, &mut d.img, &hole))?;
-            clean::settle(&mut d.img, &hole, all);
+            settle(d, &hole, all);
         }
         Ok(())
     }
@@ -627,8 +694,10 @@ impl App {
             let m = if s.shape == "brush" { stroke(&s.points, s.r.clamp(0.5, 600.0), w, h) } else { polygon(&s.points, w, h) };
             let Some(b) = m.bbox() else { return Ok(Value::Null) };
             let only_letters = s.tool == "letters";
-            if only_letters {
+            if only_letters || (!near.is_empty() && matches!(s.tool.as_str(), "auto" | "lama")) {
                 self.need_map(i, d)?;
+            }
+            if only_letters {
                 let (flat, hard) = letters_inside(d, b, &near);
                 if flat.iter().map(|f| &f.0).chain(&hard).any(|m| !m.is_empty()) {
                     // Место, чей текст целиком попал в рамку, больше чистить не нужно.
@@ -639,15 +708,7 @@ impl App {
             }
             let done = self.edit(i, d, b, &[], "hand", |d| {
                 match s.tool.as_str() {
-                    "restore" => {
-                        for y in b[1]..b[3] {
-                            for x in b[0]..b[2] {
-                                if m.at(x, y) {
-                                    d.img.put_pixel(x as u32, y as u32, *d.orig.get_pixel(x as u32, y as u32));
-                                }
-                            }
-                        }
-                    }
+                    "restore" => clean::reveal(&mut d.img, &d.orig, &m),
                     "paint" => clean::fill(&mut d.img, &m, s.color.unwrap_or([255; 3])),
                     tool => {
                         let (color, share) = clean::surround(&d.img, &m);
@@ -655,7 +716,7 @@ impl App {
                             clean::fill(&mut d.img, &m, s.color.unwrap_or(color));
                         } else {
                             self.nets(|n| clean::inpaint(lama(n)?, &mut d.img, &m))?;
-                            clean::settle(&mut d.img, &m, &near);
+                            settle(d, &m, &near);
                         }
                     }
                 }
@@ -704,22 +765,18 @@ impl App {
                 }
             }
             let stopped = app.stop.swap(false, SeqCst);
+            app.emit(json!({ "kind": "job-end", "total": total, "spots": spots, "fails": fails, "stopped": stopped, "ms": t.elapsed().as_millis() as u64 }));
             app.busy.store(false, SeqCst);
-            app.emit(json!({ "kind": "job-end", "total": total, "spots": spots, "fails": fails, "stopped": stopped, "ms": t.elapsed().as_millis() as u64, "only_find": b.only_find }));
         });
         Ok(())
     }
 
     fn auto(&self, i: usize, b: &Batch) -> Result<usize> {
         let rs = self.detect(i, false)?;
-        if b.only_find {
-            return Ok(rs.len());
-        }
-        let ids: Vec<u32> = rs
-            .iter()
-            .filter(|r| !r.cleaned && (r.kind == Kind::Bubble || (r.kind == Kind::Free && b.free) || (r.kind == Kind::Sfx && b.sfx)))
-            .map(|r| r.id)
-            .collect();
+        let ours: Vec<&Region> = rs.iter().filter(|r| r.kind == Kind::Bubble || (r.kind == Kind::Free && b.free) || (r.kind == Kind::Sfx && b.sfx)).collect();
+        // Просят одну страницу, а на ней всё уже чисто: значит, прошлый клин не понравился.
+        let again = b.pages.len() == 1 && ours.iter().all(|r| r.cleaned);
+        let ids: Vec<u32> = ours.iter().filter(|r| again || !r.cleaned).map(|r| r.id).collect();
         if !ids.is_empty() {
             self.clean(i, &ids, "auto", "job")?;
         }
@@ -767,7 +824,6 @@ impl App {
 
     /// Сохраняет готовую страницу. `layers` — тексты, нарисованные окном: x, y, w, h (i32) и RGBA.
     pub fn export(&self, i: usize, dir: &Path, format: &str, quality: u8, layers: &[u8]) -> Result<PathBuf> {
-        let m = self.meta(i)?;
         let mut img = self.page(i, |d| Ok(d.img.clone()))?;
         let mut rest = layers;
         while rest.len() >= 16 {
@@ -780,12 +836,16 @@ impl App {
             over(&mut img, x, y, w, &rest[16..16 + len]);
             rest = &rest[16 + len..];
         }
-        std::fs::create_dir_all(dir)?;
-        let stem = Path::new(&m.name).file_stem().unwrap_or_default().to_string_lossy().to_string();
         let kind = if ["png", "jpg", "webp"].contains(&format) { format } else { "png" };
-        let out = dir.join(format!("{stem}.{kind}"));
-        if out == m.path {
-            bail!("Нельзя сохранить поверх оригинала: выберите другую папку.");
+        let (dir, name) = self.with(|p| (p.out_dir(dir), p.out_name(i, kind)))?;
+        std::fs::create_dir_all(&dir)?;
+        self.save()?;
+        let out = dir.join(name);
+        // Настоящие пути: Windows не отличает «001.JPG» от «001.jpg», а «001.jpg» может оказаться и соседней страницей.
+        if let Ok(real) = out.canonicalize() {
+            if self.with(|p| p.pages.iter().any(|m| m.path.canonicalize().is_ok_and(|s| s == real)))? {
+                bail!("Нельзя сохранить поверх оригинала: выберите другую папку.");
+            }
         }
         let mut bytes = Vec::new();
         match kind {
@@ -796,6 +856,18 @@ impl App {
         project::write_safe(&out, &bytes)?;
         Ok(out)
     }
+}
+
+/// Выравнивает фон в баблах, которых коснулась сеть. Каждый смотрим заново: в файле главы оценки фона нет.
+fn settle(d: &mut PageData, hole: &Mask, all: &[Region]) {
+    let (Some(map), Some(b)) = (&d.map, hole.bbox()) else { return };
+    let mut near: Vec<Region> = all.iter().filter(|r| touch(r.area, b)).cloned().collect();
+    near.iter_mut().for_each(|r| clean::study(&d.orig, map, r));
+    clean::settle(&mut d.img, hole, &near);
+}
+
+fn touch(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
 }
 
 fn detector(n: &mut Nets) -> Result<&mut Net> {
@@ -833,10 +905,11 @@ fn letters_inside(d: &PageData, b: [i32; 4], all: &[Region]) -> (Vec<(Mask, [u8;
             if r.flat { flat.push((m, r.fill)) } else { hard.push(m) }
         }
     };
-    let ours: Vec<&Region> = all.iter().filter(|r| r.text[0] < b[2] && r.text[2] > b[0] && r.text[1] < b[3] && r.text[3] > b[1]).collect();
+    let ours = all.iter().filter(|r| touch(r.text, b)).cloned();
     let mut rest = vision::letters_in(map, b.map(|v| v as f32), 76);
-    for r in ours {
-        add(clean::wipe_inside(&d.orig, map, r, all, b), r);
+    for mut r in ours {
+        clean::study(&d.orig, map, &mut r);
+        add(clean::wipe_inside(&d.orig, map, &r, all, b), &r);
         rest.cut(r.text);
     }
     // Буквы, которых нет ни в одном найденном месте.
@@ -936,7 +1009,7 @@ mod tests {
         let src = app.meta(0).unwrap().path;
         let before = std::fs::read(&src).unwrap();
         app.stroke(0, &paint("paint", [10; 3])).unwrap();
-        app.flush();
+        app.flush().unwrap();
         let id = app.current().unwrap().id;
         let next = App::new(root.join("data"), root.join("ui"), root.join("fonts"));
         next.reopen(&id).unwrap();
@@ -1004,6 +1077,85 @@ mod tests {
         let img = image::open(out).unwrap().to_rgb8();
         assert_eq!((img.get_pixel(10, 10).0, img.get_pixel(10, 11).0), ([0; 3], [250; 3]));
         assert!(app.export(0, &root.join("src"), "png", 95, &[]).is_err());
+        // Для Windows «1.PNG» и «1.png» — один файл.
+        std::fs::rename(root.join("src/1.png"), root.join("src/1.PNG")).unwrap();
+        app.open(&[root.join("src")]).unwrap();
+        assert!(app.export(0, &root.join("src"), "png", 95, &[]).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_late_request_does_not_touch_another_chapter() {
+        let (app, root) = fixture("door");
+        let old = app.current().unwrap().id;
+        assert!(app.here(&old).is_ok());
+        let two = root.join("two");
+        std::fs::create_dir_all(&two).unwrap();
+        RgbImage::new(50, 50).save(two.join("1.png")).unwrap();
+        // Пока страница в работе, глава не меняется.
+        let work = app.here(&old).unwrap();
+        let (a, dir) = (app.clone(), two.clone());
+        let t = std::thread::spawn(move || a.open(&[dir]).unwrap().id);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(app.current().unwrap().id, old);
+        drop(work);
+        let new = t.join().unwrap();
+        assert!(app.here(&old).is_err() && app.here(&new).is_ok());
+        assert!(app.forget(&new).is_err() && app.forget("../..").is_err());
+        app.forget(&old).unwrap();
+        assert!(!Project::folder(&app.data, &old).exists() && root.join("src/1.png").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_page_that_did_not_reach_the_disk_stays_in_memory() {
+        let (app, root) = fixture("full");
+        for n in 2..=12 {
+            RgbImage::new(20, 20).save(root.join(format!("src/{n}.png"))).unwrap();
+        }
+        app.open(&[root.join("src")]).unwrap();
+        app.stroke(0, &paint("paint", [10; 3])).unwrap();
+        // На месте файла клина стоит папка: запись не проходит.
+        let file = app.with(|p| p.clean_file(&app.data, 0)).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        for i in 1..12 {
+            at_page(&app, i);
+        }
+        assert_eq!(at(&app, 40, 20), [10; 3]);
+        assert!(app.close().is_err(), "главу с незаписанным клином не закрываем");
+        std::fs::remove_dir_all(&file).unwrap();
+        app.close().unwrap();
+        assert!(file.is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn at_page(app: &App, i: usize) {
+        app.page(i, |d| Ok(d.img.width())).unwrap();
+    }
+
+    #[test]
+    fn a_second_clean_starts_from_the_original() {
+        let (app, root) = fixture("again");
+        let ink = |img: &mut RgbImage, b: [u32; 4], c: u8| (b[1]..b[3]).for_each(|y| (b[0]..b[2]).for_each(|x| img.put_pixel(x, y, image::Rgb([c; 3]))));
+        app.page(0, |d| {
+            let mut map = image::GrayImage::new(100, 140);
+            ink(&mut d.orig, [45, 60, 50, 80], 0);
+            (60..80).for_each(|y| (45..50).for_each(|x| map.put_pixel(x, y, image::Luma([255]))));
+            d.img = d.orig.clone();
+            // Прошлая версия оставила вокруг буквы чёрную кляксу.
+            ink(&mut d.img, [38, 52, 57, 88], 0);
+            d.map = Some(map);
+            Ok(())
+        })
+        .unwrap();
+        let spot = Region { id: 1, kind: Kind::Bubble, cleaned: true, margin: Some(false), area: [20, 40, 80, 100], text: [45, 60, 50, 80], base: [45, 60, 50, 80], ..Default::default() };
+        app.with(|p| (p.pages[0].regions, p.pages[0].detected) = (vec![spot], true)).unwrap();
+        // Одну страницу, где всё чисто, просят почистить ещё раз.
+        assert_eq!(app.auto(0, &Batch { pages: vec![0, 1], free: true, sfx: false }).unwrap(), 0);
+        assert_eq!(app.auto(0, &Batch { pages: vec![0], free: true, sfx: false }).unwrap(), 1);
+        for (x, y) in [(47, 70), (40, 70), (47, 54)] {
+            assert!(at(&app, x, y)[0] > 240, "{x} {y}");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

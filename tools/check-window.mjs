@@ -136,7 +136,7 @@ rmSync(join(home, 'app', '0.1.9'), { recursive: true, force: true });
 // Чистим места и ждём автозаписи: сбой не должен стоить готового клина.
 const look = (layer = 'clean') => js("fetch('/api/state').then((r) => r.json()).then(async (s) => { const p = s.chapter.pages[0]; const b = new Uint8Array(await (await fetch(`/api/page/0/tile?layer=LAYER&x=0&y=0&w=${p.w}&h=${Math.min(p.h, 900)}&rev=${p.rev}&c=${s.chapter.id}&z=${Math.random()}`)).arrayBuffer()); return b.reduce((a, v, i) => (a * 31 + v) % 1000003, 7) })".replace('LAYER', layer));
 const raw = await look('orig');
-await js("fetch('/api/state').then((r) => r.json()).then((s) => fetch('/api/page/0/clean?engine=auto', { method: 'POST', body: JSON.stringify(s.chapter.pages[0].regions.filter((r) => r.kind !== 'sfx').map((r) => r.id)) })).then((r) => r.status)");
+await js("fetch('/api/state').then((r) => r.json()).then((s) => fetch('/api/page/0/clean?engine=auto&c=' + s.chapter.id, { method: 'POST', body: JSON.stringify(s.chapter.pages[0].regions.filter((r) => r.kind !== 'sfx').map((r) => r.id)) })).then((r) => r.status)");
 const washed = await look();
 await sleep(4500);
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parse, reconcile, markup, halves, glue } from '../ui/script.js';
+import { parse, reconcile, markup, halves, glue, typerSize } from '../ui/script.js';
 import { atoms, breaks, fit, shapeOf, widthIn } from '../ui/fit.js';
 
 const rows = (t) => t.split('\n').map((raw, i) => ({ id: `r${i}`, raw }));
@@ -38,6 +38,24 @@ test('правка сценария не рвёт связь реплик', () =
   assert.deepEqual(next.map((r) => r.raw), ['а', 'новая', 'б', 'в поправлена', 'г']);
   assert.deepEqual([next[0].id, next[2].id, next[3].id, next[4].id], ['r0', 'r1', 'r2', 'r3']);
   assert.ok(!['r0', 'r1', 'r2', 'r3'].includes(next[1].id));
+});
+
+test('стиль строки важнее префикса и переживает правку сценария', () => {
+  const own = rows('д: Раз\nДва\n// Три\nЧетыре');
+  own[1].style = 'yell';
+  own[3].style = 'нет такого';
+  const say = (list) => parse(list, { styles, folders: [{ id: 'loud' }] }).map((r) => [r.text, r.style, !!r.own]);
+  assert.deepEqual(say(own), [['Раз', 'say', false], ['Два', 'yell', true], ['Три', 'yell', false], ['Четыре', null, false]]);
+  const next = reconcile(own, 'новая\nд: Раз\nДва!\n// Три\nЧетыре');
+  assert.deepEqual(say(next).slice(0, 3), [['новая', null, false], ['Раз', 'say', false], ['Два!', 'yell', true]]);
+});
+
+test('размер и ширина букв берутся из TyperTools', () => {
+  assert.deepEqual(typerSize({ size: 30, horizontalScale: 85, verticalScale: 110 }, 'pixelsUnit'), { size: 33, width: 77 });
+  assert.deepEqual(typerSize({ size: 30 }, 'pixelsUnit'), { size: 30, width: 100 });
+  // Пункты зависят от разрешения файла, такой размер подбираем сами.
+  assert.deepEqual(typerSize({ size: 30, horizontalScale: 90 }, 'pointsUnit'), { size: 0, width: 90 });
+  assert.deepEqual(typerSize({}, 'pixelsUnit'), { size: 0, width: 100 });
 });
 
 test('звёздочки дают начертание, одиночные остаются', () => {

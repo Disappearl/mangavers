@@ -224,12 +224,32 @@ pub fn surround(img: &RgbImage, m: &Mask) -> ([u8; 3], f32) {
     (bg, if total == 0 { 0.0 } else { same as f32 / total as f32 })
 }
 
+/// Вылезли ли буквы за контур бабла на ровный серый рисунок: заливка оставила бы там белую кляксу и дыру в контуре.
+/// shortcut: если за контуром такая же белая бумага, дыру не заметит; понадобится — искать оборванные концы контура.
+fn over_edge(img: &RgbImage, text: &Mask, bg: [u8; 3]) -> bool {
+    let unit = img.width() as f32 / 1000.0;
+    let zone = ring(text, (5.0 * unit).max(4.0) as i32, (16.0 * unit).max(12.0) as i32);
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    // Сама точка и все соседи темнее фона, но не чёрные: шум сжатия и края линий так не выглядят.
+    let gray = |x: i32, y: i32| {
+        let off = (0..3).map(|c| (px(img, x, y)[c] as i32 - bg[c] as i32).abs()).max().unwrap_or(0);
+        (7..=120).contains(&off)
+    };
+    let (mut all, mut hit) = (0usize, 0usize);
+    for (i, _) in zone.d.iter().enumerate().filter(|(_, &v)| v != 0) {
+        let (x, y) = (zone.x + (i % zone.w) as i32, zone.y + (i / zone.w) as i32);
+        all += 1;
+        hit += (x > 0 && y > 0 && x < w - 1 && y < h - 1 && (y - 1..=y + 1).all(|v| (x - 1..=x + 1).all(|u| gray(u, v)))) as usize;
+    }
+    hit * 100 > all * 3
+}
+
 /// Определяет фон места, нужна ли сеть, и форму бабла для вёрстки.
 pub fn study(img: &RgbImage, map: &GrayImage, r: &mut Region) {
     let m = text_mask(img, map, r);
     let (bg, share) = surround(img, &m);
     r.fill = bg;
-    r.flat = share >= if r.kind == Kind::Bubble { 0.93 } else { 0.97 };
+    r.flat = share >= if r.kind == Kind::Bubble { 0.93 } else { 0.97 } && !over_edge(img, &m, bg);
     // Рамка текста — по буквам, если они нашлись.
     if let Some(b) = m.bbox() {
         r.text = b;
@@ -289,6 +309,14 @@ pub fn fill(img: &mut RgbImage, m: &Mask, c: [u8; 3]) {
                 img.put_pixel((m.x + x as i32) as u32, (m.y + y as i32) as u32, Rgb(c));
             }
         }
+    }
+}
+
+/// Возвращает под маской оригинал.
+pub fn reveal(img: &mut RgbImage, orig: &RgbImage, m: &Mask) {
+    for (i, _) in m.d.iter().enumerate().filter(|(_, &v)| v != 0) {
+        let (x, y) = ((m.x + (i % m.w) as i32) as u32, (m.y + (i / m.w) as i32) as u32);
+        img.put_pixel(x, y, *orig.get_pixel(x, y));
     }
 }
 
@@ -439,5 +467,27 @@ mod tests {
         assert_eq!(img.get_pixel(20, 20).0, [90; 3]);
         assert_eq!(img.get_pixel(5, 15).0, [240, 241, 239]);
         assert_eq!(img.get_pixel(15, 35).0, [240, 241, 239]);
+    }
+
+    #[test]
+    fn letters_over_the_outline_go_to_the_network() {
+        // Белый бабл с чёрным контуром на светло-сером: верхняя буква вылезла за контур, вторая страница — без этого.
+        let page = |top: u32| {
+            let mut img = RgbImage::from_pixel(1000, 600, Rgb([232; 3]));
+            let mut ink = |b: [u32; 4], c: u8| (b[1]..b[3]).for_each(|y| (b[0]..b[2]).for_each(|x| img.put_pixel(x, y, Rgb([c; 3]))));
+            ink([400, 200, 600, 500], 0);
+            ink([403, 203, 597, 497], 255);
+            ink([480, top - 5, 520, top + 45], 255);
+            let mut map = GrayImage::new(1000, 600);
+            for y in [top, 300, 360] {
+                ink([485, y, 515, y + 40], 0);
+                (y..y + 40).for_each(|y| (485..515).for_each(|x| map.put_pixel(x, y, image::Luma([255]))));
+            }
+            let mut r = Region { kind: Kind::Bubble, area: [400, top as i32, 600, 500], base: [485, top as i32, 515, 400], ..Region::default() };
+            study(&img, &map, &mut r);
+            r.flat
+        };
+        assert!(!page(180), "буква на контуре — работа для сети");
+        assert!(page(240), "буквы внутри бабла заливаем цветом");
     }
 }

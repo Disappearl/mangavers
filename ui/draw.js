@@ -6,7 +6,7 @@ import { markup } from './script.js';
 /** Вид текста. Размеры — в точках страницы, max: 0 — предел подбирается по ширине страницы. */
 export const LOOK = {
   font: '', bold: false, italic: false, caps: true, align: 'center',
-  size: 0, lead: 1, track: 0, shape: true, hang: true,
+  size: 0, width: 100, lead: 1, track: 0, shape: true, hang: true,
   color: '#000000', alpha: 100, grad: false, color2: '#e5484d', gradA: 90,
   stroke: 0, strokeC: '#ffffff', stroke2: 0, stroke2C: '#000000',
   shadow: false, shX: 4, shY: 4, shB: 4, shC: '#000000', shA: 60,
@@ -78,6 +78,7 @@ const EDGE = /^[\s.,!?…:;"'«»„“”()\-–—*~]+|[\s.,!?…:;"'«»„�
 /** Строки текста внутри рамки: t — {text, w, h, shape}. Середина рамки — точка (0, 0). */
 export function layout(t, look, f, page) {
   const { s: src, f: marks } = markup(t.text);
+  const thin = look.width / 100;
   const s = look.caps ? [...src].map((c) => (c.toUpperCase().length === 1 ? c.toUpperCase() : c)).join('') : src;
   const width = (a, b) => {
     let w = 0;
@@ -88,13 +89,13 @@ export function layout(t, look, f, page) {
       w += probe.measureText(s.slice(i, j)).width / UNIT;
       i = j;
     }
-    return w + ((b - a) * look.track) / 100;
+    return (w + ((b - a) * look.track) / 100) * thin;
   };
   probe.font = fontOf(look, 0, UNIT);
   const cap = Math.max(0.3, probe.measureText('Н').actualBoundingBoxAscent / UNIT);
   const lead = cap * (look.caps ? 1.42 : 1.62) * look.lead;
-  const space = probe.measureText(' ').width / UNIT + look.track / 100;
-  const hyphen = probe.measureText('-').width / UNIT;
+  const space = (probe.measureText(' ').width / UNIT + look.track / 100) * thin;
+  const hyphen = (probe.measureText('-').width / UNIT) * thin;
   const k = f.fill / 100;
   const shape = look.shape ? t.shape : null;
   const box = { w: t.w, h: t.h, shape };
@@ -128,12 +129,12 @@ export function layout(t, look, f, page) {
       const part = s.slice(x, y) + (y === b && soft ? '-' : '');
       const font = fontOf(look, marks[x], size);
       probe.font = fontOf(look, marks[x], UNIT);
-      const pw = ((probe.measureText(part).width / UNIT) + (part.length * look.track) / 100) * size;
+      const pw = ((probe.measureText(part).width / UNIT) + (part.length * look.track) / 100) * size * thin;
       segs.push({ s: part, font, x: w });
       w += pw;
       x = y;
     }
-    w -= (look.track / 100) * size;
+    w -= (look.track / 100) * size * thin;
     // Висячая пунктуация: строку выравниваем по буквам, а точки и кавычки свисают.
     let shift = 0;
     if (look.hang) {
@@ -142,7 +143,7 @@ export function layout(t, look, f, page) {
       const tail = (edge.length > 1 || !head ? edge.at(-1) || '' : '') + (soft ? '-' : '');
       if (head.length + tail.length < text.length) {
         probe.font = fontOf(look, 0, UNIT);
-        const pw = (q) => (probe.measureText(q).width / UNIT) * size;
+        const pw = (q) => (probe.measureText(q).width / UNIT) * size * thin;
         shift = look.align === 'center' ? (pw(tail) - pw(head)) / 2 : look.align === 'left' ? -pw(head) : pw(tail);
       }
     }
@@ -172,7 +173,7 @@ export function render(t, look, f, page, k) {
   const bh = L.y1 - L.y0;
   const bend = look.warp === 'none' ? 0 : look.warpK / 100;
   const pad = Math.ceil(
-    look.size * 0 + L.size * 0.45 + look.stroke + look.stroke2 + look.glow * 2.5 + look.blur * 3 + look.motion +
+    L.size * 0.45 + look.stroke + look.stroke2 + look.glow * 2.5 + look.blur * 3 + look.motion +
       (look.shadow ? Math.max(Math.abs(look.shX), Math.abs(look.shY)) + look.shB * 2.5 : 0),
   );
   const tall = Math.ceil(['arc', 'wave', 'slant'].includes(look.warp) ? Math.abs(bend) * bw * 0.5 : Math.abs(bend) * bh * 0.8);
@@ -192,11 +193,16 @@ export function render(t, look, f, page, k) {
     ctx.letterSpacing = `${(look.track / 100) * L.size}px`;
     for (const l of L.lines) {
       for (const g of l.segs) {
+        ctx.save();
+        ctx.translate(l.x + g.x, l.y);
+        // shortcut: у сжатых букв и обводка по бокам тоньше; понадобится ровная — обводить готовый силуэт.
+        ctx.scale(look.width / 100, 1);
         ctx.font = g.font;
         if (how === 'stroke') {
           ctx.lineWidth = extra * 2;
-          ctx.strokeText(g.s, l.x + g.x, l.y);
-        } else ctx.fillText(g.s, l.x + g.x, l.y);
+          ctx.strokeText(g.s, 0, 0);
+        } else ctx.fillText(g.s, 0, 0);
+        ctx.restore();
       }
     }
     ctx.restore();

@@ -30,8 +30,10 @@ pub struct Region {
     #[serde(default)]
     pub base: [i32; 4],
     pub score: f32,
-    /// Ровный фон: хватит заливки, сеть не нужна.
+    /// Ровный фон: хватит заливки, сеть не нужна. Из файла главы не читаем: оценка прошлой версии могла быть другой.
+    #[serde(skip_deserializing)]
     pub flat: bool,
+    #[serde(skip_deserializing)]
     pub fill: [u8; 3],
     /// Форма бабла для вёрстки: левый и правый край через каждые `step` точек, начиная с `top`.
     pub top: i32,
@@ -243,8 +245,31 @@ pub fn sort_reading(rs: &mut Vec<Region>, rtl: bool) {
         rs.extend(row);
         left = rest;
     }
-    for (i, r) in rs.iter_mut().enumerate() {
-        r.id = i as u32 + 1;
+}
+
+/// Раздаёт номера. Место, которое уже было на странице, сохраняет прежний: по номеру его помнят тексты и отмена.
+/// Сохраняет и решение человека, отключить место или нет.
+pub fn number(rs: &mut [Region], old: &[Region]) {
+    let mut last = old.iter().map(|r| r.id).max().unwrap_or(0);
+    let mut left: Vec<&Region> = old.iter().collect();
+    let area = |b: [i32; 4]| (b[2] - b[0]).max(0) as i64 * (b[3] - b[1]).max(0) as i64;
+    let common = |a: [i32; 4], b: [i32; 4]| area([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
+    for r in rs {
+        let near = (0..left.len()).max_by_key(|&k| common(left[k].text, r.text)).filter(|&k| common(left[k].text, r.text) * 2 > area(left[k].text).max(area(r.text)));
+        r.id = match near {
+            Some(k) => {
+                let o = left.swap_remove(k);
+                // Само отключается только место на поле листа.
+                if o.off != (o.margin == Some(true)) {
+                    r.off = o.off;
+                }
+                o.id
+            }
+            None => {
+                last += 1;
+                last
+            }
+        };
     }
 }
 
@@ -268,5 +293,31 @@ mod tests {
         assert_eq!(v.iter().map(|r| r.text[0]).collect::<Vec<_>>(), [500, 100, 300]);
         sort_reading(&mut v, false);
         assert_eq!(v.iter().map(|r| r.text[0]).collect::<Vec<_>>(), [100, 500, 300]);
+    }
+
+    #[test]
+    fn places_found_again_keep_their_numbers() {
+        let at = |x: i32, y: i32| region(0, Kind::Bubble, [0.0; 4], [x as f32, y as f32, x as f32 + 50.0, y as f32 + 100.0], 1.0);
+        let mut old = vec![at(500, 20), at(100, 0)];
+        number(&mut old, &[]);
+        assert_eq!(old.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2]);
+        // Второй раз порядок другой, одно место сдвинулось на пару точек, одно новое.
+        let mut new = vec![at(102, 3), at(300, 400), at(500, 20)];
+        number(&mut new, &old);
+        assert_eq!(new.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 3, 1]);
+
+        // Решение человека сильнее нового поиска, а своё прежнее поиск меняет сам.
+        for (margin, off, now, want) in [(false, true, false, true), (true, false, true, false), (true, true, false, false), (false, false, true, true)] {
+            (old[0].margin, old[0].off, new[2].off) = (Some(margin), off, now);
+            number(&mut new, &old);
+            assert_eq!(new[2].off, want, "{margin} {off} {now}");
+        }
+    }
+
+    #[test]
+    fn an_old_background_guess_is_not_read_back() {
+        let r = Region { flat: true, fill: [255; 3], id: 7, ..Default::default() };
+        let r: Region = serde_json::from_value(serde_json::to_value(r).unwrap()).unwrap();
+        assert_eq!((r.id, r.flat, r.fill), (7, false, [0; 3]));
     }
 }

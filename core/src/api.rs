@@ -1,7 +1,7 @@
 //! Запросы окна: всё, что умеет движок, по адресу 127.0.0.1 с одноразовым ключом.
 
 use crate::app::{App, Batch, Stroke};
-use crate::project::{write_safe, Project};
+use crate::project::{read_json, read_own, write_safe, Project};
 use crate::{fonts, update};
 use anyhow::{anyhow, bail, Result};
 use serde::de::DeserializeOwned;
@@ -88,7 +88,7 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
     let mut ask = Ask::Nothing;
     let post = q.method == "POST";
     let v = match (post, &parts[1..]) {
-        (false, ["state"]) => state(app),
+        (false, ["state"]) => state(app)?,
         (false, ["events"]) => app.events(q.arg("since").parse().ok()),
         (true, ["settings"]) => {
             let v: Value = q.json()?;
@@ -102,8 +102,12 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
         }
         (true, ["reopen"]) => opened(app, app.reopen(&q.json::<String>()?)?),
         (true, ["close"]) => {
-            app.close();
+            app.close()?;
             json!(true)
+        }
+        (true, ["forget"]) => {
+            app.forget(&q.json::<String>()?)?;
+            recent(app)
         }
         (true, ["pick", what]) => {
             let d = dialog(app);
@@ -118,6 +122,7 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
             };
             json!(v)
         }
+        (false, ["typertools"]) => typertools()?,
         (true, ["save-file"]) => {
             // Библиотека стилей в файл, чтобы отдать коллеге.
             let (name, text): (String, String) = q.json()?;
@@ -139,21 +144,24 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
         (true, ["chapter"]) => {
             // Правки главы целиком: сценарий, направление чтения, текущая страница.
             let v: Value = q.json()?;
+            let _here = app.here(q.arg("c"))?;
+            if let Some(r) = v["rtl"].as_bool() {
+                app.turn(r)?;
+            }
             app.with(|p| {
                 if let Some(s) = v.get("script") {
                     p.script = s.clone();
-                }
-                if let Some(r) = v["rtl"].as_bool() {
-                    p.rtl = r;
                 }
                 if let Some(a) = v["at"].as_u64() {
                     p.at = (a as usize).min(p.pages.len() - 1);
                 }
             })?;
             app.save()?;
-            json!(true)
+            // С новым направлением у мест другой порядок.
+            json!(app.with(|p| v["rtl"].is_boolean().then(|| p.pages.iter().map(|m| json!({ "regions": m.regions, "detected": m.detected })).collect::<Vec<_>>()))?)
         }
         (true, ["batch"]) => {
+            let _here = app.here(q.arg("c"))?;
             app.batch(q.json::<Batch>()?)?;
             json!(true)
         }
@@ -183,7 +191,7 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
             if app.is_busy() {
                 bail!("Идёт клин, перейду на новую версию после него.");
             }
-            app.flush();
+            app.flush()?;
             ask = Ask::Switch(app.current().map(|p| p.id).unwrap_or_default());
             json!(true)
         }
@@ -193,7 +201,7 @@ pub fn handle(app: &Arc<App>, q: &Req) -> Result<(Res, Ask)> {
         }
         (true, ["bye"]) => {
             app.halt();
-            app.flush();
+            let _ = app.flush();
             ask = Ask::Bye;
             json!(true)
         }
@@ -212,6 +220,7 @@ fn as_json(v: &Value) -> Result<Res> {
 }
 
 fn page(app: &Arc<App>, q: &Req, post: bool, i: usize, act: &str) -> Result<Res> {
+    let _here = app.here(q.arg("c"))?;
     let v = match (post, act) {
         (false, "tile") => {
             let at = [q.num("x")?, q.num("y")?, q.num("w")?, q.num("h")?];
@@ -271,24 +280,39 @@ fn opened(app: &Arc<App>, p: Project) -> Value {
     json!(p)
 }
 
-fn state(app: &App) -> Value {
-    let settings: Value = std::fs::read(app.data.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
-    let recent: Vec<Value> = Project::recent(&app.data)
+/// Стили из TyperTools, расширения фотошопа; None — его на компьютере нет. Текст, который человек там набирает, не берём.
+fn typertools() -> Result<Value> {
+    let file = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"Adobe\CEP\extensions\typertools\storage");
+    let mut v: Value = read_json(&file).map_err(|_| anyhow!("Файл стилей TyperTools не читается."))?.unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("text");
+    }
+    Ok(v)
+}
+
+fn recent(app: &App) -> Value {
+    Project::recent(&app.data)
         .iter()
         .map(|p| {
             let texts = p.pages.iter().filter(|m| m.texts.as_array().is_some_and(|t| !t.is_empty())).count();
             let cleaned = p.pages.iter().filter(|m| m.cleaned).count();
-            json!({ "id": p.id, "title": p.title, "dir": p.dir, "pages": p.pages.len(), "cleaned": cleaned, "typed": texts, "touched": p.touched })
+            let gone = !p.pages.iter().any(|m| m.path.is_file());
+            json!({ "id": p.id, "title": p.title, "dir": p.dir, "pages": p.pages.len(), "cleaned": cleaned, "typed": texts, "touched": p.touched, "gone": gone })
         })
-        .collect();
-    json!({
+        .collect()
+}
+
+fn state(app: &App) -> Result<Value> {
+    // Пустые настройки окно сразу перезапишет своими, поэтому пустыми они бывают, только если прежних нет.
+    let (settings, broken) = read_own::<Value>(&app.data.join("settings.json"))?;
+    Ok(json!({
         "version": update::VERSION,
         "models": update::models(),
-        "settings": settings,
-        "recent": recent,
+        "settings": settings.unwrap_or(json!({})),
+        "broken": broken,
+        "recent": recent(app),
         "chapter": app.current(),
-        "busy": app.is_busy(),
-    })
+    }))
 }
 
 fn file(ui: &Path, path: &str) -> Result<Res> {

@@ -48,6 +48,18 @@ export async function api(path, body, raw) {
   return raw ? r.arrayBuffer() : r.json();
 }
 
+/** Запрос к открытой главе. Пока он шёл, главу сменили — ответ уже не нужен, вернётся null. */
+export async function mine(path, body, c = S.chapter.id) {
+  const here = () => S.chapter?.id === c;
+  try {
+    const v = await api(`${path}${path.includes('?') ? '&' : '?'}c=${c}`, body);
+    return here() ? v : null;
+  } catch (e) {
+    if (here()) throw e;
+    return null;
+  }
+}
+
 export function toast(text, { bad = false, act = null, ms = bad ? 8000 : 3800 } = {}) {
   const e = h(`div.toast${bad ? '.bad' : act ? '' : '.plain'}`, { role: bad ? 'alert' : 'status' }, text);
   if (act) e.append(h('button', { onclick: () => (act[1](), e.remove()) }, act[0]));
@@ -102,9 +114,13 @@ addEventListener('pagehide', () => void flushAll());
 export const saveSettings = () => later('settings', () => api('settings', S.settings));
 export function saveTexts(i = S.page) {
   const list = texts(i).map((t) => ({ ...t, snap: S.settings.styles.find((s) => s.id === t.style)?.look || t.snap }));
-  later(`texts${i}`, () => api(`page/${i}/texts`, list));
+  const c = S.chapter.id;
+  later(`texts${i}`, () => mine(`page/${i}/texts`, list, c));
 }
-export const saveChapter = (what) => later('chapter', () => api('chapter', { script: { rows: S.script, cur: S.cur }, at: S.page, ...what }));
+export function saveChapter() {
+  const c = S.chapter.id;
+  later('chapter', () => mine('chapter', { script: { rows: S.script, cur: S.cur }, at: S.page }, c));
+}
 
 // ---------- сценарий ----------
 
@@ -113,10 +129,14 @@ export function reread() {
   const g = S.settings;
   S.rows = parse(S.script, { styles: g.styles, folders: g.folders, ignore: g.ignore, tags: g.tags, current: S.style });
   const at = new Map();
-  S.pages.forEach((p, i) => (p.texts || []).forEach((t) => t.row && at.set(t.row, i)));
-  for (const r of S.rows) r.at = at.get(r.id);
+  S.pages.forEach((p, i) => (p.texts || []).forEach((t) => t.row && at.set(t.row, [i, t.style])));
+  // at — страница, где строка уже стоит, set — стиль, которым она там набрана.
+  for (const r of S.rows) [r.at, r.set] = at.get(r.id) || [];
 }
 export const sorted = () => ordered(S.settings.styles, S.settings.folders);
+/** Клавиши стилей, Alt и цифра, по порядку на клавиатуре. */
+export const KEYS = '1234567890';
+export const freeKey = (g = S.settings) => [...KEYS].find((k) => !g.styles.some((s) => s.hot === k));
 export const curRow = () => S.rows.find((r) => r.id === S.cur && r.kind === 'line');
 /** Следующая ещё не поставленная реплика после строки id, а если дальше таких нет — первая пропущенная. */
 export function nextFree(id) {
@@ -158,5 +178,6 @@ export function firstSettings(old, fonts) {
     ];
     g.main = g.styles[0].id;
   }
+  if (!g.styles.some((s) => s.hot)) ordered(g.styles, g.folders).forEach((s) => (s.hot = freeKey(g)));
   return g;
 }

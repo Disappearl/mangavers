@@ -73,6 +73,8 @@ fn install(dir: &Path, tick: &dyn Fn(u32)) -> Result<()> {
         done += body.len() as u64;
         tick((done * 100 / total.max(1)) as u32);
     }
+    // Без неё движок положил бы модели в папку версии, и обновление их стёрло бы.
+    fs::create_dir_all(dir.join("models")).map_err(|e| format!("Не создалась папка models: {e}"))?;
     // Последним: по этому файлу окно, открытое прямо сейчас, само перейдёт на новую версию. Более новую не откатываем.
     let now = dir.join("app").join("current.txt");
     if number(&fs::read_to_string(&now).unwrap_or_default()) < number(&new) {

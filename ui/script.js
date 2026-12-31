@@ -12,8 +12,8 @@ export function ordered(styles, folders) {
 }
 
 /**
- * Разбирает строки сценария.
- * rows: [{id, raw}] → [{id, raw, kind: 'line'|'note'|'page'|'blank', text, style, prefix, n, page}]
+ * Разбирает строки сценария. Стиль, выбранный человеком у самой строки (rows[].style), важнее префикса.
+ * rows: [{id, raw, style?}] → [{id, raw, kind: 'line'|'note'|'page'|'blank', text, style, own, prefix, n, page}]
  */
 export function parse(rows, { styles = [], folders = [], ignore = ['##'], tags = [], current = null } = {}) {
   const all = ordered(styles, folders).flatMap((s) => (s.prefixes || []).filter(Boolean).map((p) => [p, s.id]));
@@ -22,7 +22,7 @@ export function parse(rows, { styles = [], folders = [], ignore = ['##'], tags =
   let n = 0;
   let last = null;
   let page = null;
-  return rows.map(({ id, raw }) => {
+  return rows.map(({ id, raw, style }) => {
     const row = { id, raw, kind: 'line', text: '', style: null, prefix: '', n: 0, page };
     const mark = raw.match(PAGE);
     if (mark) {
@@ -43,6 +43,10 @@ export function parse(rows, { styles = [], folders = [], ignore = ['##'], tags =
         row.prefix = same;
         row.style = last;
       }
+    }
+    if (style && styles.some((s) => s.id === style)) {
+      row.own = true;
+      row.style = last = style;
     }
     rest = rest.slice(row.prefix.length);
     for (const t of tags) if (t) rest = rest.split(t).join('');
@@ -77,7 +81,7 @@ let seed = 0;
 export const newId = () => `${Date.now().toString(36)}${(seed++).toString(36)}`;
 
 /**
- * Новый текст сценария поверх старого: неизменённые и поправленные строки сохраняют свой номер,
+ * Новый текст сценария поверх старого: неизменённые и поправленные строки сохраняют свой номер и стиль,
  * чтобы расставленные реплики не потеряли связь со сценарием.
  */
 export function reconcile(old, text) {
@@ -118,7 +122,14 @@ export function reconcile(old, text) {
     }
     gap(gi, h - 1, gj, w - 1);
   }
-  return next.map((raw, k) => ({ id: out[k] ?? newId(), raw }));
+  const style = new Map(old.map((r) => [r.id, r.style]));
+  return next.map((raw, k) => ({ id: out[k] ?? newId(), raw, style: style.get(out[k]) }));
+}
+
+/** Размер и ширина букв из стиля TyperTools: растянутую высоту переводим в размер, а ширину считаем от неё. */
+export function typerSize({ size, horizontalScale: wide, verticalScale: tall }, unit) {
+  const up = (tall || 100) / 100;
+  return { size: unit === 'pixelsUnit' ? Math.round(size * up) || 0 : 0, width: Math.round((wide || 100) / up) };
 }
 
 /** Разметка внутри реплики: **жирный**, *курсив*, ***оба***. Возвращает буквы и их начертание (1 — жирный, 2 — курсив). */
