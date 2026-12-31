@@ -1096,11 +1096,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "чужой");
         let img = image::open(out).unwrap().to_rgb8();
         assert_eq!((img.get_pixel(10, 10).0, img.get_pixel(10, 11).0), ([0; 3], [250; 3]));
-        assert!(app.export(0, &root.join("src"), "png", 95, &[]).is_err());
-        // Для Windows «1.PNG» и «1.png» — один файл.
-        std::fs::rename(root.join("src/1.png"), root.join("src/1.PNG")).unwrap();
-        app.open(&[root.join("src")]).unwrap();
-        assert!(app.export(0, &root.join("src"), "png", 95, &[]).is_err());
+        // Выбрали папку самих сканов: готовое ложится в подпапку, скан цел.
+        let src = root.join("src");
+        let scan = std::fs::read(src.join("1.png")).unwrap();
+        assert_eq!(app.export(0, &src, "png", 95, &layer).unwrap(), src.join("Чистовик").join("1.png"));
+        assert_eq!(std::fs::read(src.join("1.png")).unwrap(), scan);
+        // Скан из самой подпапки: туда сохранить уже нельзя. Для Windows «2.PNG» и «2.png» — один файл.
+        let twin = src.join("Чистовик").join("2.PNG");
+        std::fs::write(&twin, &scan).unwrap();
+        app.open(&[src.join("1.png"), twin.clone()]).unwrap();
+        assert!(app.export(1, &src, "png", 95, &layer).is_err());
+        assert_eq!(std::fs::read(&twin).unwrap(), scan);
         std::fs::remove_dir_all(root).unwrap();
     }
 

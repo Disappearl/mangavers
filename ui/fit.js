@@ -1,4 +1,4 @@
-// Подбор текста под бабл: самый крупный кегль, при котором строки влезают в форму, и ровный перенос слов.
+// Подбор текста под бабл: кегль, строки и переносы вместе, чтобы реплика сразу вставала ровной формой.
 // Считает в долях кегля, поэтому не зависит от браузера и проверяется тестами.
 
 const V = 'аеёиоуыэюяіїєaeiouy';
@@ -8,31 +8,39 @@ const RULES = [
   [new RegExp(`[${V}][${V}][а-яёіїєґa-z]`, 'gi'), 1],
   [new RegExp(`[${V}][${C}][${C}][${V}]`, 'gi'), 2],
   [new RegExp(`[${C}][${V}][${C}][${V}]`, 'gi'), 2],
-  // Три согласных: «сес-тра», «рас-плата», но «импорт-ный», «серд-це».
+  // Три согласных: «сес-тра», «рас-плата», но «импорт-ный».
   [new RegExp(`[${V}][${C}][бпвфгкдтbpvfgkdtc][рлrl][${V}]`, 'gi'), 2],
   [new RegExp(`[${V}][${C}](?![бпвфгкдтbpvfgkdtc][рлrl])[${C}][${C}][${V}]`, 'gi'), 3],
   [new RegExp(`[${V}][${C}][${C}][${C}][${C}][${V}]`, 'gi'), 3],
 ];
 
-/** Места, где слово можно перенести: не меньше двух букв с каждой стороны. */
+/** Места, где слово можно перенести: не меньше трёх букв с каждой стороны, «за-цепило» и «поху-же» режут глаз. */
 export function breaks(word) {
   const from = word.search(/[a-zа-яёіїєґ]/i);
   const core = word.match(/[a-zа-яёіїєґ]+/i)?.[0] || '';
-  if (core.length < 5) return [];
   const out = new Set();
   for (const [re, at] of RULES) {
     re.lastIndex = 0;
     for (let m; (m = re.exec(core)); re.lastIndex = m.index + 1) {
       const k = m.index + at;
-      if (k >= 2 && core.length - k >= 2) out.add(from + k);
+      if (k >= 3 && core.length - k >= 3) out.add(from + k);
     }
   }
   return [...out].sort((a, b) => a - b);
 }
 
+// Предлог, союз или «не» в конце строки отрывается от своего слова, как и короткое начало новой фразы: «Прости. Я / не хотел».
+const LINK = /^[«„"“(]*(а|в|и|к|о|с|у|я|і|й|з|во|до|за|из|ко|на|не|ни|но|об|от|по|со|та|без|від|для|или|как|над|під|под|при|про|что|що|як|a|i|in|of|on|to|and|for|the)$/i;
+const OPEN = /[.,!?…:;–—-]\s+[«„"“(]*[а-яёіїєґa-z]{1,3}$/i;
+// Частица держится за слово перед ней.
+const TAIL = /^\s+(же|бы|ли|ж|б)(?![а-яё])/i;
+// «кто-то»: после дефиса остался огрызок.
+const STUB = /^[а-яёіїєґa-z]{1,2}(?![а-яёіїєґa-z])/i;
+
 /**
  * Режет текст на неделимые куски. measure(from, to) — ширина куска в долях кегля.
  * after — что стоит за куском: space, soft (перенос со знаком), hard (дефис самого слова), para (новая строка), end.
+ * bad — насколько плохо кончить на нём строку.
  */
 export function atoms(s, measure, soft) {
   const out = [];
@@ -41,7 +49,7 @@ export function atoms(s, measure, soft) {
   for (let m; (m = re.exec(s)); ) {
     if (m[0] === '\n') {
       // Второй перенос подряд — пустая строка.
-      if (!out.length || out.at(-1).after === 'para') out.push({ from: m.index, to: m.index, w: 0, n: 0 });
+      if (!out.length || out.at(-1).after === 'para') out.push({ from: m.index, to: m.index, w: 0, n: 0, bad: 0 });
       out.at(-1).after = 'para';
       continue;
     }
@@ -52,7 +60,8 @@ export function atoms(s, measure, soft) {
     for (const [k, after] of [...cuts, [m[0].length, 'space']]) {
       const a = m.index + from;
       const b = m.index + k;
-      out.push({ from: a, to: b, w: measure(a, b), n: b - a, after });
+      const bad = { soft: 0.4, hard: STUB.test(s.slice(b)) ? 0.32 : 0.08, space: 0.16 * (LINK.test(m[0]) + OPEN.test(s.slice(0, b)) + TAIL.test(s.slice(b))) }[after];
+      out.push({ from: a, to: b, w: measure(a, b), n: b - a, after, bad });
       from = k;
     }
   }
@@ -61,15 +70,19 @@ export function atoms(s, measure, soft) {
   return out;
 }
 
-const BEND = 0.22;
+// Чем платим за некрасивое: BEND — насколько крайние строки короче средней, ASPECT — за столбик или полосу вместо
+// пятна, SIZE — за уменьшение букв. Перенос и плохой конец строки оценивает atoms.
+const [BEND, ASPECT, SIZE] = [0.3, 0.07, 0.5];
 
-/** Лучшая разбивка кусков на строки, ширины которых заданы. Возвращает номера последних кусков строк. */
-function split(A, wide, size, sp, hy, limit, round) {
+/**
+ * Лучшая разбивка кусков на строки. wide — сколько места в строке, aim — какой длины ей лучше быть.
+ * Возвращает номера последних кусков строк.
+ */
+function split(A, wide, aim, size, sp, hy, limit) {
   const n = wide.length;
   const m = A.length;
   const k = limit + 1;
-  let now = new Float64Array(k).fill(Infinity);
-  now[0] = 0;
+  const top = Math.max(...aim);
   // cost[i] — лучшая цена, когда первые i кусков уже разложены; h — сколько потрачено переносов.
   let cost = new Float64Array((m + 1) * k).fill(Infinity);
   cost[0] = 0;
@@ -77,8 +90,6 @@ function split(A, wide, size, sp, hy, limit, round) {
   for (let i = 0; i < n; i++) {
     const next = new Float64Array((m + 1) * k).fill(Infinity);
     const back = new Int32Array((m + 1) * k).fill(-1);
-    const bend = (2 * i + 1 - n) / n;
-    const aim = wide[i] * (round ? 1 - BEND * bend * bend : 1);
     for (let a = 0; a < m; a++) {
       for (let h = 0; h < k; h++) {
         const c0 = cost[a * k + h];
@@ -92,13 +103,8 @@ function split(A, wide, size, sp, hy, limit, round) {
           const last = it.after === 'end';
           const h2 = h + (it.after === 'soft' ? 1 : 0);
           if (full <= wide[i] && h2 < k && last === (i === n - 1)) {
-            const gap = (aim - full) / wide[i];
-            let c = c0 + gap * gap;
-            // Огрызок в две буквы смотрится хуже, берём его последним.
-            if (it.after === 'soft') c += it.n < 3 || A[b + 1].n < 3 ? 0.3 : 0.12;
-            if (it.after === 'hard') c += 0.03;
-            // «в», «и», «не» в конце строки читаются хуже.
-            if (it.after === 'space' && it.n <= 2) c += 0.03;
+            const gap = (aim[i] - full) / top;
+            const c = c0 + (2 * gap * gap) / n + (last ? 0 : it.bad * Math.sqrt(2 / n));
             if (c < next[(b + 1) * k + h2]) {
               next[(b + 1) * k + h2] = c;
               back[(b + 1) * k + h2] = a * k + h;
@@ -115,37 +121,46 @@ function split(A, wide, size, sp, hy, limit, round) {
   let best = -1;
   for (let h = 0; h < k; h++) if (cost[m * k + h] < (best < 0 ? Infinity : cost[best])) best = m * k + h;
   if (best < 0) return null;
-  const total = cost[best];
   const ends = [];
   for (let i = n - 1, at = best; i >= 0; i--) {
     ends.unshift(Math.floor(at / k) - 1);
     at = from[i][at];
   }
-  return { ends, cost: total / n };
+  return { ends, cost: cost[best] };
 }
 
 /**
  * Подбирает кегль и строки.
- * wide(y0, y1) — доступная ширина между высотами (0 — середина рамки); cap и lead — высота прописной и шаг строк в долях кегля.
+ * wide(y0, y1) — доступная ширина между высотами (0 — середина рамки); cap и lead — высота прописной и шаг строк в долях кегля;
+ * low — кегль, мельче которого читать трудно: ради него не жалко и переноса.
  */
-export function fit(A, { wide, height, cap, lead, space, hyphen, min = 7, max = 40, size = 0, lines = 0, round = false, soft = 0 }) {
+export function fit(A, { wide, height, cap, lead, space, hyphen, min = 7, max = 40, low = 12, size = 0, lines = 0, round = false, soft = 0 }) {
   if (!A.length) return null;
   const total = A.reduce((s, a) => s + a.w + (a.after === 'space' ? space : 0), 0);
   const paras = A.filter((a) => a.after === 'para').length + 1;
   // Меньше строк, чем разбил сам человек, не бывает.
   if (lines) lines = Math.max(lines, paras);
+  // Разбил сам человек — его строки не ровняем, только наполняем. Иначе пятно текста повторяет бабл, но лежит шире него: столбик по слову в строке читать трудно.
+  const middle = Math.max(1, wide(0, 0));
+  const like = 1.7 * Math.sqrt(middle / height);
   const at = (s, relax = 1) => {
     const lh = lead * s;
     const most = lines || Math.max(paras, Math.floor((height * relax - cap * s) / lh + 1.001));
     let best = null;
     for (let n = lines || paras; n <= Math.min(most, 40); n++) {
-      const top = -((n - 1) * lh + cap * s) / 2;
-      const w = [];
-      for (let i = 0; i < n; i++) w.push(wide((top + i * lh) / relax, (top + i * lh + cap * s) / relax) * relax);
-      if (w.some((v) => v <= 0) || w.reduce((a, b) => a + b, 0) < total * s * 0.98 - space * s * n) continue;
-      const r = split(A, w, s, space, hyphen, soft, round);
-      if (r && (!best || r.cost < best.cost - 1e-9)) best = { ...r, n, size: s, wide: w, over: relax > 1 };
-      if (best && r && r.cost > best.cost * 4 && n > best.n + 3) break;
+      const tall = (n - 1) * lh + cap * s;
+      const body = (total - space * (n - 1)) * s;
+      const lens = Array.from({ length: n }, (_, i) => 1 - (round ? BEND * ((2 * i + 1 - n) / n) ** 2 : 0));
+      const long = body / lens.reduce((a, b) => a + b, 0);
+      const form = paras > 1 ? 0 : ASPECT * Math.log(long / tall / like) ** 2 * Math.max(long / middle, tall / height) ** 2;
+      if (best && form > best.cost) {
+        if (long < tall * like) break;
+        continue;
+      }
+      const w = lens.map((_, i) => wide((i * lh - tall / 2) / relax, (i * lh - tall / 2 + cap * s) / relax) * relax);
+      if (w.some((v) => v <= 0) || w.reduce((a, b) => a + b, 0) < body * 0.98) continue;
+      const r = split(A, w, lens.map((v, i) => (paras > 1 ? v * w[i] : Math.min(v * long, w[i]))), s, space, hyphen, soft);
+      if (r && (!best || r.cost + form < best.cost - 1e-9)) best = { ends: r.ends, cost: r.cost + form, n, size: s, wide: w, over: relax > 1 };
     }
     return best;
   };
@@ -156,10 +171,15 @@ export function fit(A, { wide, height, cap, lead, space, hyphen, min = 7, max = 
     }
     return null;
   }
+  // Буквы чуть мельче, зато строки ровнее: ищем лучшее вместе, пока сама мелкость не станет дороже.
+  let best = null;
   for (let s = max; s >= min; s *= 0.965) {
+    const small = SIZE * (Math.log(max / s) + (low / s) ** 2);
+    if (best && small >= best.cost) break;
     const r = at(s);
-    if (r) return r;
+    if (r && (!best || r.cost + small < best.cost)) best = { ...r, cost: r.cost + small };
   }
+  if (best) return best;
   for (let relax = 1; relax < 60; relax *= 1.12) {
     const r = at(min, relax);
     if (r) return { ...r, over: true };

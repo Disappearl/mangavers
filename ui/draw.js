@@ -101,16 +101,9 @@ export function layout(t, look, f, page) {
   const box = { w: t.w, h: t.h, shape };
   const lim = shape ? Math.max(...shape.map(([a, b]) => Math.min(-a, b))) * t.w * 0.98 : t.w;
   const wide = (a, b) => Math.min(widthIn(box, a / Math.min(1, k * 1.06), b / Math.min(1, k * 1.06)) * k * (f.wide / 100), lim);
-  const opt = { wide, height: t.h * Math.min(1, k * 1.06), cap, lead, space, hyphen, max: f.max || (t.big ? page.h : autoMax(page)), size: look.size, lines: f.lines, round: !shape && look.align === 'center' };
-  let A = atoms(s, width, 0);
-  if (!A.length) return null;
-  let r = fit(A, opt);
-  if (f.hyph) {
-    // Переносим слова, только если это заметно укрупняет текст или иначе не влезает.
-    const B = atoms(s, width, 1);
-    const r2 = fit(B, { ...opt, soft: f.hyph });
-    if (r2 && (!r || (r.over && !r2.over) || r2.size > r.size * 1.14)) [A, r] = [B, r2];
-  }
+  const opt = { wide, height: t.h * Math.min(1, k * 1.06), cap, lead, space, hyphen, max: f.max || (t.big ? page.h : autoMax(page)), low: autoMax(page) * 0.35, size: look.size, lines: f.lines, round: look.align === 'center', soft: f.hyph };
+  const A = atoms(s, width, f.hyph);
+  const r = fit(A, opt);
   if (!r) return null;
   const size = r.size;
   const lines = [];
@@ -135,7 +128,7 @@ export function layout(t, look, f, page) {
       x = y;
     }
     w -= (look.track / 100) * size * thin;
-    // Висячая пунктуация: строку выравниваем по буквам, а точки и кавычки свисают.
+    // Висячая пунктуация: строку выравниваем по буквам, а точки и кавычки свисают. По центру — вполовину: целиком строка заметно съезжает.
     let shift = 0;
     if (look.hang) {
       const edge = text.match(EDGE) || [];
@@ -144,7 +137,7 @@ export function layout(t, look, f, page) {
       if (head.length + tail.length < text.length) {
         probe.font = fontOf(look, 0, UNIT);
         const pw = (q) => (probe.measureText(q).width / UNIT) * size * thin;
-        shift = look.align === 'center' ? (pw(tail) - pw(head)) / 2 : look.align === 'left' ? -pw(head) : pw(tail);
+        shift = look.align === 'center' ? (pw(tail) - pw(head)) / 4 : look.align === 'left' ? -pw(head) : pw(tail);
       }
     }
     lines.push({ segs, w, shift, from: a, to: b, soft, y: top + cap * size + i * lead * size });

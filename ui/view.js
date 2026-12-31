@@ -189,18 +189,14 @@ function outline(r, grow = 0) {
   p.roundRect(a - m, b - m, c - a + 2 * m, d - b + 2 * m, 10);
   return p;
 }
-/** Место под точкой. Отключённые видят только клин и меню правой кнопки. */
-export function regionAt([x, y], all = S.tool !== 'type') {
-  const inside = (b, m) => x >= b[0] - m && x < b[2] + m && y >= b[1] - m && y < b[3] + m;
-  const list = page().regions.filter((r) => {
-    if (r.off && !all) return false;
-    if (inside(r.text, 6)) return true;
-    if (r.kind !== 'bubble') return false;
-    const s = r.spans[Math.floor((y - r.top) / r.step)];
-    return s && x >= s[0] && x < s[1];
-  });
-  return list.sort((a, b) => size(a) - size(b))[0];
+export function holds(r, [x, y]) {
+  const [a, b, c, d] = r.text;
+  if (x >= a - 6 && x < c + 6 && y >= b - 6 && y < d + 6) return true;
+  const s = r.kind === 'bubble' && r.spans[Math.floor((y - r.top) / r.step)];
+  return !!s && x >= s[0] && x < s[1];
 }
+/** Место под точкой. Отключённые видят только клин и меню правой кнопки. */
+export const regionAt = (pt, all = S.tool !== 'type') => page().regions.filter((r) => (all || !r.off) && holds(r, pt)).sort((a, b) => size(a) - size(b))[0];
 const size = (r) => (r.area[2] - r.area[0]) * (r.area[3] - r.area[1]);
 
 // ---------- кадр ----------

@@ -599,6 +599,8 @@ function paintOpts() {
   const fit = (label, k, min, max, show, title, step) => opt({ label, min, max, step, title, show, get: () => fitOf(selected()[0])[k], set: (v) => {
     W.setFit(k, v);
     if (!selected().length) saveSettings();
+    sync('opts');
+    paint('look');
     redraw();
   } });
   const brush = () => opt({ label: 'Кисть', min: 2, max: 160, get: () => g.brush, set: (v) => ((g.brush = v), saveSettings(), redraw()), show: (v) => `${v * 2} px`, title: ['smaller', 'bigger'].map(keyText).filter(Boolean).join(' и ') });

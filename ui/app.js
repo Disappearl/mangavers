@@ -642,7 +642,7 @@ const saveAll = tried(async (dir, only) => {
       }
     }
     const old = stale.length ? `. В папке «Оригинал» остались прежние сканы: ${stale.slice(0, 6).join(', ')}${stale.length > 6 ? ` и ещё ${stale.length - 6}` : ''}. Нужны новые — уберите старые и сохраните ещё раз` : '';
-    toast(`Сохранено: ${plural(list.length, 'страница', 'страницы', 'страниц')}${old}`, { act: ['Открыть папку', tried(() => api('reveal', to))], ms: old ? 20000 : 9000 });
+    toast(`Сохранено в папку «${to.split('\\').at(-1)}»: ${plural(list.length, 'страница', 'страницы', 'страниц')}${old}`, { act: ['Открыть папку', tried(() => api('reveal', to))], ms: old ? 20000 : 9000 });
     return true;
   } finally {
     saving = false;

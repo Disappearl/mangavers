@@ -1,7 +1,7 @@
 // Действия над страницей: клин, расстановка реплик, правка текста, отмена.
 
 import { S, api, mine, toast, tried, page, texts, selected, styleOf, lookOf, saveTexts, saveChapter, reread, curRow, nextFree, pageNo, plural } from './state.js';
-import { redraw, scene, stale, reveal } from './view.js';
+import { redraw, scene, stale, reveal, holds, regionAt } from './view.js';
 import { shapeOf } from './fit.js';
 import { newId, halves, glue, rowsOf, unpin } from './script.js';
 
@@ -181,7 +181,12 @@ export function took2(i, regions) {
 
 // ---------- расстановка ----------
 
-export const textOf = (r) => texts().find((t) => t.region === r.id);
+/** Место, где реплика стоит сейчас: из своего бабла её могли перетащить в другой. */
+function home(t) {
+  const [at, own] = [[t.x, t.y], page().regions.find((r) => r.id === t.region)];
+  return own && holds(own, at) ? own : regionAt(at, true);
+}
+export const textOf = (r) => texts().find((t) => home(t) === r);
 
 function put(row, box, region, text = row.text) {
   const style = styleOf(row.style);
@@ -401,12 +406,13 @@ export function editText(value) {
   }), 'text');
   redraw();
 }
+function loose(t) {
+  t.text = unpin(t.text);
+  if (t.fit) delete t.fit.lines;
+}
 /** Снова разбивает реплику на строки сама. */
 export function reflow(t) {
-  change(() => {
-    t.text = unpin(t.text);
-    if (t.fit) delete t.fit.lines;
-  });
+  change(() => loose(t));
   refresh('look', 'opts');
 }
 export function setStyle(id) {
@@ -460,8 +466,13 @@ export function lookToStyle(t) {
 }
 export function setFit(k, v) {
   const list = selected();
-  if (list.length) change(() => list.forEach((t) => ((t.fit ||= {})[k] = v)), `fit-${k}`);
-  else S.settings.fit[k] = v;
+  if (list.length) {
+    change(() => list.forEach((t) => {
+      // Просят другие строки, а эти закреплены правкой на странице: отпускаем.
+      if (['hyph', 'lines'].includes(k) && t.text.includes('\n')) loose(t);
+      (t.fit ||= {})[k] = v;
+    }), `fit-${k}`);
+  } else S.settings.fit[k] = v;
 }
 
 /** Щелчок по уже поставленной реплике в списке: перейти к ней на страницу. */

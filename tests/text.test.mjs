@@ -63,18 +63,18 @@ test('звёздочки дают начертание, одиночные ос�
   assert.deepEqual([s, f], ['я сам так 5*3', [0, 0, 1, 1, 1, 0, 2, 2, 2, 0, 0, 0, 0]]);
 });
 
-test('перенос не отрывает мягкий знак и короткие хвосты', () => {
+test('перенос не отрывает мягкий знак и куски короче трёх букв', () => {
   for (const w of ['иномирная', 'осторожнее', 'большинство', 'подъезд', 'потрясающе', 'майонез']) {
     for (const k of breaks(w)) {
-      assert.ok(k >= 2 && w.length - k >= 2, w);
+      assert.ok(k >= 3 && w.length - k >= 3, w);
       assert.ok(!/^[ьъй]/.test(w.slice(k)), `${w.slice(0, k)}-${w.slice(k)}`);
       assert.ok(/[аеёиоуыэюя]/.test(w.slice(0, k)) && /[аеёиоуыэюя]/.test(w.slice(k)));
     }
   }
   assert.ok(breaks('иномирная').length > 1);
-  assert.deepEqual(breaks('ещё'), []);
+  for (const w of ['ещё', 'похуже', 'зелень']) assert.deepEqual(breaks(w), [], w);
   const at = (w) => breaks(w).map((k) => `${w.slice(0, k)}-${w.slice(k)}`);
-  for (const good of ['импорт-ный', 'сес-тра', 'серд-це', 'позд-ний', 'рас-плата', 'быс-трее', 'верх-ний']) assert.ok(at(good.replace('-', '')).includes(good), good);
+  for (const good of ['импорт-ный', 'сес-тра', 'сей-час', 'заце-пило', 'сердеч-ный', 'позд-ний', 'рас-плата', 'быс-трее', 'верх-ний']) assert.ok(at(good.replace('-', '')).includes(good), good);
   assert.ok(!at('импортный').includes('импор-тный'));
 });
 
@@ -85,12 +85,13 @@ const lay = (s, box, opt = {}) => {
   return { ...r, text: r.ends.map((e) => { const a = A[i].from; i = e + 1; return s.slice(a, A[e].to) + (A[e].after === 'soft' ? '-' : ''); }) };
 };
 
-test('в овале средние строки длиннее крайних', () => {
+test('в овале крайние строки не длиннее средних', () => {
   const oval = Array.from({ length: 32 }, (_, i) => { const t = (i + 0.5) / 16 - 1; const v = Math.sqrt(1 - t * t); return [-v, v]; });
   const r = lay('Мы в иномирной зоне. Здесь опасно громко говорить.', { w: 200, h: 200, shape: oval }, { max: 60 });
   const len = r.text.map((t) => t.length);
   assert.ok(r.text.length >= 4 && !r.over);
-  assert.ok(Math.max(...len.slice(1, -1)) >= Math.max(len[0], len.at(-1)), r.text.join('|'));
+  // Буква туда-сюда глазу не видна.
+  assert.ok(Math.max(...len.slice(1, -1)) + 1 >= Math.max(len[0], len.at(-1)), r.text.join('|'));
   assert.equal(r.text.join(' '), 'Мы в иномирной зоне. Здесь опасно громко говорить.');
 });
 
@@ -99,6 +100,31 @@ test('короткая реплика не раздувается больше �
   assert.equal(lay('Тсс!', box, { max: 24 }).size, 24);
   const long = lay('Извините! Я буду осторожнее, обещаю, больше никогда так не сделаю, честное слово!', box, { max: 24 });
   assert.ok(long.size < 24 && long.size > 8 && !long.over);
+});
+
+test('реплика сразу встаёт ровной формой', () => {
+  const box = (w, h) => ({ w, h, shape: null });
+  const form = (s, b, opt) => lay(s, b, { max: 34, soft: 1, ...opt }).text.join('|');
+  // Без столбика по слову, без висячих «я», «и», «не» и без переноса, когда слово и так влезает.
+  assert.equal(form('Сейчас у нас проблема похуже.', box(240, 220)), 'Сейчас у нас|проблема|похуже.');
+  assert.equal(form('Вот и меня зацепило.', box(200, 140)), 'Вот и меня|зацепило.');
+  assert.equal(form('Прости. Я не хотел.', box(230, 200)), 'Прости.|Я не хотел.');
+  assert.equal(form('Они идут сюда... Их много.', box(210, 260)), 'Они идут|сюда...|Их много.');
+  assert.equal(form('Ну и что?', box(200, 300)), 'Ну и что?');
+  // «кто-то» и «всё-таки» не рвутся на огрызок.
+  assert.ok(!/-\|то/.test(form('Там точно кто-то есть', box(150, 260))));
+  // Чем меньше переносов разрешено, тем меньше их и есть.
+  for (const soft of [0, 1, 2]) assert.ok((form('Удивительно осторожное предупреждение', box(90, 260), { soft }).match(/-/g) || []).length <= soft);
+});
+
+test('буквы не меняются от того, что их нынешний размер стал пределом', () => {
+  // Так бывает, когда рамку взяли за край и вернули обратно.
+  for (const s of ['Сейчас у нас проблема похуже.', 'Да ладно, расслабься, всё будет хорошо, я же обещал.', 'Я же просил тебя не вмешиваться в это дело!']) {
+    const box = { w: 150, h: 260, shape: null };
+    const a = lay(s, box, { max: 34, soft: 1 });
+    const b = lay(s, box, { max: a.size, soft: 1 });
+    assert.deepEqual([b.size, b.text], [a.size, a.text]);
+  }
 });
 
 test('перенос даёт больший кегль в узком бабле', () => {

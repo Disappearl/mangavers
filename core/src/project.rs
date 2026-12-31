@@ -278,6 +278,11 @@ impl Project {
 
     /// Папка для готовых страниц в месте, которое выбрал человек. У каждой главы своя: имена страниц в главах одинаковые.
     pub fn out_dir(&mut self, base: &Path) -> PathBuf {
+        // Выбрали папку самих сканов: кладём внутрь неё, иначе готовые страницы легли бы поверх них.
+        let real = base.canonicalize().ok();
+        if real.is_some() && self.pages.iter().any(|m| m.path.parent().and_then(|d| d.canonicalize().ok()) == real) {
+            return base.join("Чистовик");
+        }
         // Папка рядом со страницами и так принадлежит этой главе.
         if self.pages.iter().any(|m| m.path.parent().is_some_and(|d| base.starts_with(d))) {
             return base.to_path_buf();
@@ -545,6 +550,12 @@ mod tests {
         std::fs::create_dir_all(base.join("Глава 1 (2)")).unwrap();
         assert_eq!(p.out_dir(&base), base.join("Глава 1 (2)"), "свою узнаём");
         assert_eq!(p.out_dir(Path::new("C:/манга/1/Чистовик")), Path::new("C:/манга/1/Чистовик"));
+        let scans = base.join("Сканы");
+        std::fs::create_dir_all(&scans).unwrap();
+        let mut q = Project { pages: vec![PageMeta { name: "1.png".into(), path: scans.join("1.png"), ..Default::default() }], ..Default::default() };
+        for same in ["Сканы", "СКАНЫ"] {
+            assert_eq!(q.out_dir(&base.join(same)), base.join(same).join("Чистовик"), "поверх сканов не сохраняем");
+        }
         assert_eq!([0, 1, 2].map(|i| p.out_name(i, "png")), ["1 (стр. 1).png", "1 (стр. 2).png", "2.png"]);
         std::fs::remove_dir_all(base).unwrap();
     }
