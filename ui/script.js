@@ -136,6 +136,7 @@ export function typerSize({ size, horizontalScale: wide, verticalScale: tall }, 
 export function markup(text) {
   let s = '';
   const f = [];
+  const at = [];
   let on = 0;
   for (let i = 0; i < text.length; ) {
     const stars = text.slice(i).match(/^\*{1,3}/)?.[0].length || 0;
@@ -147,9 +148,31 @@ export function markup(text) {
       on |= bit;
       i += stars;
     } else {
+      at.push(i);
       s += text[i++];
       f.push(on);
     }
   }
-  return { s, f };
+  return { s, f, at };
 }
+
+/** Знак переноса, который поставила программа: виден только в конце строки. */
+export const SHY = '\u00AD';
+export const rowsOf = (text) => text.trimEnd().split('\n').length;
+
+/** Закрепляет строки, какими они видны: lines — [{from, to, soft}] в буквах без звёздочек. */
+export function pin(text, lines) {
+  const { at } = markup(text);
+  let out = '';
+  let from = 0;
+  lines.slice(1).forEach((next, i) => {
+    const { to, soft } = lines[i];
+    const p = at[to] + next.from - to;
+    const part = text.slice(from, p);
+    out += part + (soft ? SHY : '') + (/\n\s*$/.test(part) ? '' : '\n');
+    from = p;
+  });
+  return out + text.slice(from);
+}
+/** Обратно: строки снова разбивает программа. */
+export const unpin = (text) => text.replaceAll(`${SHY}\n`, '').replace(/(?<=\p{L}-)\n(?=\p{L})/gu, '').replace(/\s*\n\s*/g, ' ').trim();

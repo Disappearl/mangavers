@@ -1,9 +1,10 @@
 // Панели: сценарий, стили, вид текста, параметры инструмента, лента страниц.
 
-import { $, h, icon, S, api, toast, tried, clamp, texts, selected, styleOf, lookOf, fitOf, page, sorted, KEYS, freeKey, saveSettings, saveTexts, reread, curRow, plural } from './state.js';
+import { $, h, icon, S, api, toast, tried, clamp, texts, selected, styleOf, lookOf, fitOf, page, sorted, freeKey, hotKey, hotOf, keyText, withKey, saveSettings, saveTexts, reread, curRow, plural } from './state.js';
 import { LOOK, WARPS, allFonts, autoMax, face, findFont } from './draw.js';
 import { redraw, scene, forgetTexts } from './view.js';
 import { newId, typerSize } from './script.js';
+import { ACTIONS, bind, comboOf, keyName, keysOf, resetKeys, unbind } from './keys.js';
 import * as W from './work.js';
 
 // ---------- всплывающее окно ----------
@@ -152,7 +153,7 @@ const blocks = {
   style: ['Стиль', () => [
     fontRow(),
     h('div.f', slider('look', {
-      label: 'Размер', min: 0, max: 120, get: () => look().size, set: (v) => setLook('size', v), show: (v) => v || 'Авто',
+      label: 'Размер', min: 0, max: 120, get: () => look().size, set: (v) => setLook('size', v), show: (v) => Math.round(v) || 'Авто',
       title: '0 — размер подбирается под бабл',
     })),
     lookRange('Ширина букв', 'width', 50, 150, 1, { show: (v) => `${v}%`, title: 'Меньше 100 — буквы у́же, как в фотошопе' }),
@@ -259,11 +260,63 @@ function paintLook() {
   sync('look');
 }
 
+// ---------- клавиши ----------
+
+/** Клавиша действия или стиля: щёлкнули и нажали новую, Esc оставляет прежнюю, крестик убирает. */
+function keyBox(name, to) {
+  const now = () => (typeof to === 'string' ? keysOf(S.settings, to) : [to[hotKey()]].filter(Boolean));
+  const b = h('button.key', { title: 'Щёлкните и нажмите новую клавишу', 'aria-label': `Клавиша: ${name}` });
+  const off = h('button.icon.small', { title: 'Убрать клавишу', onclick: () => (unbind(S.settings, to, hotKey()), keysChanged()) }, icon('close'));
+  const box = h('span.keybox', b, off);
+  box.show = () => {
+    b.classList.remove('on');
+    b.textContent = now().map(keyName).join(', ') || 'Нет';
+    off.style.visibility = now().length ? '' : 'hidden';
+  };
+  b.onclick = () => {
+    b.classList.add('on');
+    b.textContent = 'Нажмите клавишу';
+    b.focus();
+  };
+  b.onblur = box.show;
+  b.onkeydown = (e) => {
+    if (!b.classList.contains('on')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const c = comboOf(e);
+    if (!c) return;
+    if (/^(Shift\+)?(Arrow|Enter$|NumpadEnter$|Tab$)/.test(c)) return toast('Стрелки двигают текст, а Enter и Tab нужны кнопкам: занять их нельзя. Нажмите другую клавишу');
+    if (c !== 'Escape') {
+      const was = bind(S.settings, c, to, hotKey());
+      if (was) toast(`Клавиша ${keyName(c)} была у «${was}», теперь у «${name}»`);
+      keysChanged();
+    }
+    b.blur();
+  };
+  box.show();
+  return box;
+}
+function keysChanged() {
+  saveSettings();
+  pop.querySelectorAll('.keybox').forEach((b) => b.show());
+  paint('styles', 'rows', 'tools', 'opts', 'hint');
+}
+export function keysMenu(at) {
+  const g = S.settings;
+  const dir = g.folders.find((f) => f.id === g.folder);
+  const row = (name, to) => h('div.keyrow', h('span', name), keyBox(name, to));
+  openPop(at, h('div.form', h('h2', 'Клавиши'), h('p', 'Щёлкните по клавише и нажмите новую.'),
+    h('div', ...Object.entries(ACTIONS).map(([id, [name]]) => row(name, id))),
+    h('button.btn.quiet', { onclick: () => (resetKeys(g), keysChanged()) }, 'Вернуть обычные'),
+    h('h2', dir ? `Стили папки «${dir.name}»` : 'Стили'),
+    h('div', ...sorted().filter((s) => !dir || s.folder === dir.id).map((s) => row(s.name, s)))));
+}
+
 // ---------- стили ----------
 
 function paintStyles() {
   const g = S.settings;
-  const dir = g.folders.find((f) => f.id === S.folder);
+  const dir = g.folders.find((f) => f.id === S.settings.folder);
   $('#style-folder').replaceChildren(dir ? dir.name : 'Все', icon('down'));
   const all = sorted();
   const list = $('#style-list');
@@ -275,7 +328,7 @@ function paintStyles() {
       role: 'option', tabIndex: 0, 'aria-selected': s.id === S.style,
       onclick: () => W.setStyle(s.id), ondblclick: () => editStyle(e, s),
       onkeydown: (q) => q.key === 'Enter' && W.setStyle(s.id),
-    }, name, s.prefixes[0] && h('em', { style: { '--c': s.tint }, title: 'Префикс в сценарии' }, s.prefixes[0]), s.hot && h('kbd', `Alt ${s.hot}`),
+    }, name, s.prefixes[0] && h('em', { style: { '--c': s.tint }, title: 'Префикс в сценарии' }, s.prefixes[0]), hotOf(s) && h('kbd', keyName(hotOf(s))),
       h('button.icon.small', { title: 'Имя, шрифт, клавиша, префиксы', onclick: (q) => (q.stopPropagation(), editStyle(q.currentTarget, s)) }, icon('pen')));
     return e;
   };
@@ -308,25 +361,15 @@ function editStyle(at, s) {
     s.look.size = clamp(Math.round(Number(size.value.replace(',', '.'))) || 0, 0, 480);
     styleSaved();
   } });
-  // Занятая клавиша переходит к этому стилю, повторный щелчок её освобождает.
-  const keys = [...KEYS].map((k) => h('button', { onclick: () => {
-    const had = s.hot === k;
-    g.styles.forEach((x) => x.hot === k && (x.hot = undefined));
-    s.hot = had ? undefined : k;
-    markKeys();
-    styleSaved();
-  } }, k));
-  const markKeys = () => keys.forEach((b, i) => {
-    const own = g.styles.find((x) => x.hot === KEYS[i]);
-    b.classList.toggle('on', own === s);
-    b.title = own && own !== s ? `Alt ${KEYS[i]}, сейчас у стиля «${own.name}»` : `Alt ${KEYS[i]}`;
-  });
-  markKeys();
+  const key = keyBox(s.name, s);
   const name = h('input.txt', { value: s.name, 'aria-label': 'Имя стиля', oninput: () => ((s.name = name.value.trim() || 'Без имени'), styleSaved()) });
   const pre = h('textarea.txt', { value: s.prefixes.join('\n'), 'aria-label': 'Префиксы', oninput: () => ((s.prefixes = pre.value.split(/[\n;]/).map((x) => x.trim()).filter(Boolean)), styleSaved()) });
   const dir = h('button.pick', { onclick: () => {
     const next = [null, ...g.folders];
     s.folder = next[(next.findIndex((f) => (f?.id || '') === (s.folder || '')) + 1) % next.length]?.id || '';
+    s.hotIn = undefined;
+    if (s.folder) s.hotIn = freeKey(g, s.folder);
+    key.show();
     dirName();
     styleSaved();
   } });
@@ -337,7 +380,8 @@ function editStyle(at, s) {
   const main = h('input', { type: 'checkbox', checked: g.main === s.id, onchange: () => ((g.main = main.checked ? s.id : g.styles[0].id), styleSaved()) });
   openPop(at, h('div.form', name,
     h('div.f.wide', 'Шрифт', font), h('div.f.wide', 'Размер', size),
-    h('p', 'Клавиша: Alt и цифра ставит этот стиль строке или выделенной реплике.'), h('div.seg.keys', ...keys),
+    h('div.f.wide', 'Клавиша', key),
+    h('p', `Клавиша ставит этот стиль строке или выделенной реплике.${S.settings.folder ? ' Работает, пока открыта эта папка.' : ''}`),
     h('p', 'Префиксы: с чего начинается строка сценария, чтобы реплика взяла этот стиль. По одному на строку.'), pre,
     h('div.f.wide', 'Метка', well), h('div.f.wide', 'Папка', dir),
     h('label.check', main, 'Для реплик без префикса'),
@@ -347,7 +391,8 @@ function editStyle(at, s) {
   name.focus();
 }
 function addStyle(from) {
-  const s = { ...structuredClone(from), id: newId(), name: `${from.name} 2`, prefixes: [], hot: freeKey() };
+  const folder = S.settings.folder || from.folder;
+  const s = { ...structuredClone(from), id: newId(), name: `${from.name} 2`, prefixes: [], folder, hot: freeKey(), hotIn: folder ? freeKey(S.settings, folder) : undefined };
   S.settings.styles.splice(S.settings.styles.indexOf(from) + 1, 0, s);
   // Строку и выделенную реплику не трогаем: новый стиль ещё не настроен.
   S.style = s.id;
@@ -382,25 +427,25 @@ const ask = (title, value, take) => (at) => {
 };
 
 $('#style-folder').onclick = (e) => openPop(e.currentTarget,
-  item('Все', () => ((S.folder = ''), paint('styles')), { on: !S.folder }),
-  ...S.settings.folders.map((f) => item(f.name, () => ((S.folder = f.id), paint('styles')), { on: S.folder === f.id, ico: 'folder' })));
+  item('Все', () => ((S.settings.folder = ''), styleSaved()), { on: !S.settings.folder }),
+  ...S.settings.folders.map((f) => item(f.name, () => ((S.settings.folder = f.id), styleSaved()), { on: S.settings.folder === f.id, ico: 'folder' })));
 $('#style-add').onclick = () => addStyle(styleOf(S.style));
 $('#style-more').onclick = (e) => {
   const at = e.currentTarget;
   const g = S.settings;
-  const dir = g.folders.find((f) => f.id === S.folder);
+  const dir = g.folders.find((f) => f.id === S.settings.folder);
   openPop(at,
     item('Новая папка', () => ask('Название папки', '', (name) => {
       const f = { id: newId(), name };
       g.folders.push(f);
-      S.folder = f.id;
+      S.settings.folder = f.id;
       styleSaved();
     })(at), { ico: 'folder' }),
     dir && item(`Переименовать «${dir.name}»`, () => ask('Название папки', dir.name, (v) => ((dir.name = v), styleSaved()))(at), { ico: 'pen' }),
     dir && item(`Убрать папку «${dir.name}»`, () => {
       g.styles.forEach((s) => s.folder === dir.id && (s.folder = ''));
       g.folders = g.folders.filter((f) => f !== dir);
-      S.folder = '';
+      S.settings.folder = '';
       styleSaved();
     }, { ico: 'trash', note: 'стили останутся' }),
     h('hr'),
@@ -465,7 +510,7 @@ export function importStyles(d) {
       continue;
     }
     fresh++;
-    g.styles.push({ id: newId(), name, folder, prefixes: s.prefixes || [], tint: s.prefixColor || s.tint || '#d8dadd', look: l, hot: freeKey() });
+    g.styles.push({ id: newId(), name, folder, prefixes: s.prefixes || [], tint: s.prefixColor || s.tint || '#d8dadd', look: l, hot: freeKey(), hotIn: folder ? freeKey(g, folder) : undefined });
   }
   if (Array.isArray(d.ignoreLinePrefixes) && d.ignoreLinePrefixes.length) g.ignore = [...new Set([...g.ignore, ...d.ignoreLinePrefixes])];
   styleSaved();
@@ -482,7 +527,7 @@ export const setGo = (f) => (go = f);
 /** Выбор стиля для одной строки сценария. */
 function pickStyle(at, r, now) {
   openPop(at, r.own && item(r.prefix ? 'Снова по префиксу' : 'Снова обычный', () => W.setRowStyle(r.id, null), { ico: 'back' }), r.own && h('hr'),
-    ...sorted().map((s) => item(s.name, () => W.setRowStyle(r.id, s.id), { on: s === now, note: s.hot && `Alt ${s.hot}` })));
+    ...sorted().map((s) => item(s.name, () => W.setRowStyle(r.id, s.id), { on: s === now, note: hotOf(s) && keyName(hotOf(s)) })));
 }
 
 function paintRows() {
@@ -523,12 +568,12 @@ function paintRows() {
 // ---------- параметры инструмента ----------
 
 export const TOOLS = {
-  type: ['type', 'Текст', 'Щелчок по баблу ставит реплику, выбранную слева (V)'],
-  area: ['rect', 'Область', 'Выделить область для клина: потяните прямоугольник, буквы внутри сотрутся (R)'],
-  clean: ['clean', 'Ластик', 'Закрасьте лишнее, фон дорисует нейросеть (B)'],
-  back: ['back', 'Вернуть', 'Вернуть оригинал кистью (E)'],
-  paint: ['paint', 'Краска', 'Рисовать цветом. Alt и щелчок берёт цвет со страницы (P)'],
-  hand: ['hand', 'Рука', 'Двигать страницу (H или пробел)'],
+  type: ['type', 'Текст', 'Щелчок по баблу ставит реплику, выбранную слева'],
+  area: ['rect', 'Область', 'Выделить область для клина: потяните прямоугольник, буквы внутри сотрутся'],
+  clean: ['clean', 'Ластик', 'Закрасьте лишнее, фон дорисует нейросеть'],
+  back: ['back', 'Вернуть', 'Вернуть оригинал кистью'],
+  paint: ['paint', 'Краска', 'Рисовать цветом. Alt и щелчок берёт цвет со страницы'],
+  hand: ['hand', 'Рука', 'Двигать страницу'],
 };
 export function setTool(t) {
   S.tool = t;
@@ -556,15 +601,17 @@ function paintOpts() {
     if (!selected().length) saveSettings();
     redraw();
   } });
-  const brush = () => opt({ label: 'Кисть', min: 2, max: 160, get: () => g.brush, set: (v) => ((g.brush = v), saveSettings(), redraw()), show: (v) => `${v * 2} px`, title: 'Клавиши [ и ]' });
+  const brush = () => opt({ label: 'Кисть', min: 2, max: 160, get: () => g.brush, set: (v) => ((g.brush = v), saveSettings(), redraw()), show: (v) => `${v * 2} px`, title: ['smaller', 'bigger'].map(keyText).filter(Boolean).join(' и ') });
   const engine = () => h('div.opt', 'Чем чистить', seg([['auto', 'Авто', null, 'Ровный фон зальёт, рисунок дорисует LaMa'], ['fill', 'Заливка', null, 'Цветом вокруг'], ['lama', 'LaMa', null, 'Нейросеть дорисует фон']], () => g.engine, (k) => ((g.engine = k), saveSettings())));
   const list = {
     type: () => [
       fit('Заполнение', 'fill', 30, 100, (v) => `${v}%`, 'Какую часть бабла занимает текст'),
-      fit('Макс. шрифт', 'max', 0, 120, (v) => (v ? `${v} px` : selected()[0]?.big ? 'Авто' : `Авто ${autoMax(page())}`), 'Крупнее этого текст не станет'),
+      fit('Макс. шрифт', 'max', 0, 120, (v) => (v ? `${Math.round(v)} px` : selected()[0]?.big ? 'Авто' : `Авто ${autoMax(page())}`), 'Крупнее этого текст не станет'),
       fit('Ширина', 'wide', 50, 140, (v) => `${v}%`, 'Уже — больше строк, шире — меньше', 5),
       fit('Переносы', 'hyph', 0, 4, (v) => v || 'Нет', 'Сколько слов можно перенести в одной реплике'),
       fit('Строк', 'lines', 0, 20, (v) => v || 'Авто', 'Сколько строк в реплике'),
+      h('label.opt', { title: 'Рамка меняется со всех сторон сразу, как с зажатыми Alt и Shift' },
+        h('input', { type: 'checkbox', checked: g.even, onchange: (e) => ((g.even = e.target.checked), saveSettings()) }), 'Alt + Shift всегда'),
     ],
     clean: () => [
       seg([['brush', 'Кисть', 'brush'], ['lasso', 'Лассо', 'lasso']], () => g.shape, (k) => ((g.shape = k), saveSettings(), paint('opts', 'hint'), redraw())),
@@ -588,8 +635,11 @@ function paintOpts() {
 }
 
 function paintTools() {
-  $('#tools').replaceChildren(...Object.entries(TOOLS).map(([k, [ico, name, title]]) => h(`button${k === S.tool ? '.on' : ''}`, { title, 'aria-pressed': k === S.tool, onclick: () => setTool(k) }, icon(ico), h('span', name))),
-    h('hr'), h(`button${scene.numbers ? '.on' : ''}`, { title: 'Обвести найденные места и пронумеровать по порядку чтения (N)', 'aria-pressed': scene.numbers, onclick: toggleSpots }, icon('spots'), h('span', 'Места')));
+  $('#tools').replaceChildren(...Object.entries(TOOLS).map(([k, [ico, name, title]]) => h(`button${k === S.tool ? '.on' : ''}`, { title: withKey(title, k), 'aria-pressed': k === S.tool, onclick: () => setTool(k) }, icon(ico), h('span', name))),
+    h('hr'), h(`button${scene.numbers ? '.on' : ''}`, { title: withKey('Обвести найденные места и пронумеровать по порядку чтения', 'spots'), 'aria-pressed': scene.numbers, onclick: toggleSpots }, icon('spots'), h('span', 'Места')));
+  $('#undo').title = withKey('Отменить', 'undo');
+  $('#redo').title = withKey('Вернуть отменённое', 'redo');
+  $('#compare').title = withKey('Показать оригинал, пока зажато', 'compare');
 }
 export function toggleSpots() {
   scene.numbers = !scene.numbers;
@@ -606,11 +656,14 @@ function paintHint() {
   const row = curRow();
   const q = (t) => h('q', t.length > 46 ? `${t.slice(0, 44).trim()}…` : t);
   let out = [];
-  if (S.compare) out = ['Это оригинал'];
+  const del = keyText('remove') && `, ${keyText('remove')} — убрать`;
+  if (S.compare) out = [`Это оригинальный скан${keyText('orig') && `. ${keyText('orig')} — вернуться к своей странице`}`];
   else if (S.reading) out = [typeof S.reading === 'string' ? `Читаю баблы: ${S.reading}` : 'Подбираю места по смыслу…'];
   else if (S.tool === 'type') {
-    if (S.sel.length > 1) out = ['Стрелки двигают, Delete убирает'];
-    else if (S.sel.length) out = ['Тяните текст или углы рамки. Двойной щелчок — править слова, Delete — убрать'];
+    if (S.sel.length > 1) out = [`Стрелки двигают${del}`];
+    else if (scene.edit) out = ['Печатайте. Enter — новая строка, Esc — готово'];
+    else if (S.over && S.sel.includes(S.over)) out = [`Щелчок — править текст, потянуть — передвинуть${del}`];
+    else if (S.sel.length) out = [`Рамка меняет и размер букв. Alt + Shift — со всех сторон${del}`];
     const swap = W.swaps(S.over ? texts().find((t) => t.id === S.over) : hot && W.textOf(hot));
     if (swap) out = ['Щелчок заменит текст на ', q(swap.text)];
     else if (hot && !W.textOf(hot)) {

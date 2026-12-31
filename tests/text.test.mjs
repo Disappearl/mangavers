@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parse, reconcile, markup, halves, glue, typerSize } from '../ui/script.js';
-import { atoms, breaks, fit, shapeOf, widthIn } from '../ui/fit.js';
+import { parse, reconcile, markup, halves, glue, typerSize, pin, unpin, rowsOf, SHY } from '../ui/script.js';
+import { atoms, breaks, fit, shapeOf, stretch, widthIn } from '../ui/fit.js';
 
 const rows = (t) => t.split('\n').map((raw, i) => ({ id: `r${i}`, raw }));
 const styles = [
@@ -59,7 +59,8 @@ test('размер и ширина букв берутся из TyperTools', () 
 });
 
 test('звёздочки дают начертание, одиночные остаются', () => {
-  assert.deepEqual(markup('я **сам** *так* 5*3'), { s: 'я сам так 5*3', f: [0, 0, 1, 1, 1, 0, 2, 2, 2, 0, 0, 0, 0] });
+  const { s, f } = markup('я **сам** *так* 5*3');
+  assert.deepEqual([s, f], ['я сам так 5*3', [0, 0, 1, 1, 1, 0, 2, 2, 2, 0, 0, 0, 0]]);
 });
 
 test('перенос не отрывает мягкий знак и короткие хвосты', () => {
@@ -144,4 +145,42 @@ test('реплика на два бабла делится, а кусок без
     { row: a, text: '1', spot: 'x' }, { row: a, text: '2', spot: 'y' }, { row: b, text: '3 4', spot: 'z' },
   ]);
   assert.deepEqual(glue(bits.slice(0, 2), new Map([[0, 'x']])), [{ row: a, text: '1 2', spot: 'x' }]);
+});
+
+test('строки закрепляются такими, какими видны, и отпускаются обратно', () => {
+  const text = 'Я **не** вернулась кто-то *тут*';
+  const box = { w: 5, h: 30 };
+  const { s } = markup(text);
+  const A = atoms(s, (a, b) => (b - a) * 0.55, 3);
+  // Каждый кусок своей строкой: пробел, перенос слова и собственный дефис.
+  const all = pin(text, A.map((a) => ({ from: a.from, to: a.to, soft: a.after === 'soft' })));
+  assert.equal(all, `Я \n**не** \nвер${SHY}\nну${SHY}\nлась \nкто-\nто \n*тут*`);
+  assert.equal(unpin(all), text);
+  assert.equal(rowsOf(`${all}\n\n`), 8);
+  // Пустая строка посередине остаётся строкой, хвост из пустых — нет.
+  assert.deepEqual([lay('Так\n\nвот\n\n', { ...box, w: 100 }).text, rowsOf('Так\n\nвот\n\n')], [['Так', '', 'вот'], 3]);
+  // Разбил на три строки — их и будет три, даже если просили одну.
+  assert.equal(lay('Так\nкорабль\nПьеру', { ...box, w: 100 }, { lines: 1 }).ends.length, 3);
+});
+
+test('рамка тянется за край, с Shift, с Alt и с обеими', () => {
+  const box = { w: 100, h: 200 };
+  const pull = (side, q, keep, mid) => {
+    const { w, h, mx, my, least, most } = stretch(box, side, q, keep, mid);
+    // До тысячных; + 0 убирает минус ноль.
+    return [w, h, mx, my, least, most].map((v) => Math.round(v * 1000) / 1000 + 0);
+  };
+  // Правый край внутрь на 20: левый стоит, середина уходит влево, буквы меньше.
+  assert.deepEqual(pull('e', [30, 0]), [80, 200, -10, 0, 0.8, 0.8]);
+  // Левый край внутрь — зеркально.
+  assert.deepEqual(pull('w', [-30, 0]), [80, 200, 10, 0, 0.8, 0.8]);
+  // Shift: вторая сторона идёт следом. Alt: середина на месте, край уходит с двух сторон.
+  assert.deepEqual(pull('e', [30, 0], true), [80, 160, -10, 0, 0.8, 0.8]);
+  assert.deepEqual(pull('e', [30, 0], false, true), [60, 200, 0, 0, 0.6, 0.6]);
+  assert.deepEqual(pull('se', [25, 50], true, true), [50, 100, 0, 0, 0.5, 0.5]);
+  // Растянули одну сторону: свой размер букв прежний, подобранный может подрасти.
+  assert.deepEqual(pull('s', [0, 200]), [100, 300, 0, 50, 1, 1.225]);
+  // Край не выворачивается наизнанку.
+  assert.deepEqual(pull('e', [-400, 0]).slice(0, 2), [14, 200]);
+  assert.deepEqual(pull('nw', [400, 400], true).slice(0, 2), [14, 28]);
 });

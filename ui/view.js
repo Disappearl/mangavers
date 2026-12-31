@@ -2,6 +2,7 @@
 
 import { $, S, page, texts, selected, lookOf, fitOf, clamp } from './state.js';
 import { render, rgba } from './draw.js';
+import { rowsOf } from './script.js';
 
 export const view = { z: 1, x: 0, y: 0 };
 const cv = $('#cv');
@@ -133,7 +134,10 @@ async function load(t, layer) {
 const cache = new Map();
 /** Готовая картинка текста в нужном масштабе; пока текст не менялся, берётся прошлая. */
 export function picture(t) {
-  const look = lookOf(t);
+  const on = scene.edit?.id === t.id;
+  if (on) t = { ...t, text: scene.edit.text, fit: { ...t.fit, lines: rowsOf(scene.edit.text) } };
+  // Гнутый текст на время правки ровный: иначе курсор не попадёт в буквы.
+  const look = on ? { ...lookOf(t), warp: 'none' } : lookOf(t);
   const f = fitOf(t);
   const p = page();
   const key = JSON.stringify([t.text, t.w, t.h, t.shape, look, f, p.w, p.h]);
@@ -201,7 +205,7 @@ const size = (r) => (r.area[2] - r.area[0]) * (r.area[3] - r.area[1]);
 
 // ---------- кадр ----------
 
-export const scene = { stroke: null, frame: null, cursor: null, pending: [], numbers: false };
+export const scene = { stroke: null, frame: null, cursor: null, pending: [], numbers: false, edit: null };
 
 /** Растр, как на странице манги: им закрашено то, над чем сейчас работает клин. */
 let toneTile = null;
@@ -345,6 +349,7 @@ function marks(p) {
     ctx.strokeStyle = over ? '#e5383b' : BLUE;
     ctx.lineWidth = 1.5 * px;
     ctx.strokeRect(-t.w / 2, -t.h / 2, t.w, t.h);
+    if (scene.edit?.id === t.id) scene.edit.draw(ctx, px);
     if (S.sel.length === 1 && S.tool === 'type') {
       ctx.beginPath();
       ctx.moveTo(0, -t.h / 2);

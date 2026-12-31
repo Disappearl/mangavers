@@ -856,6 +856,19 @@ impl App {
         project::write_safe(&out, &bytes)?;
         Ok(out)
     }
+    /// Кладёт нетронутый скан рядом с сохранённой страницей, в подпапку «Оригинал». false — там уже лежит другой файл.
+    pub fn keep_original(&self, i: usize, saved: &Path) -> Result<bool> {
+        let src = self.with(|p| p.pages[i].path.clone())?;
+        let kind = src.extension().unwrap_or_default().to_string_lossy().to_string();
+        let to = saved.with_file_name("Оригинал").join(self.with(|p| p.out_name(i, &kind))?);
+        // Готовый файл не трогаем: это может быть чей-то единственный скан.
+        let scan = std::fs::read(&src)?;
+        if to.exists() {
+            return Ok(std::fs::read(&to)? == scan);
+        }
+        project::write_safe(&to, &scan)?;
+        Ok(true)
+    }
 }
 
 /// Выравнивает фон в баблах, которых коснулась сеть. Каждый смотрим заново: в файле главы оценки фона нет.
@@ -1074,6 +1087,13 @@ mod tests {
         }
         layer.extend([0, 0, 0, 255, 0, 0, 0, 0]);
         let out = app.export(0, &root.join("out"), "png", 95, &layer).unwrap();
+        assert!(app.keep_original(0, &out).unwrap());
+        assert!(app.keep_original(0, &out).unwrap(), "тот же скан — не повод предупреждать");
+        let kept = out.with_file_name("Оригинал").join("1.png");
+        assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(root.join("src/1.png")).unwrap());
+        std::fs::write(&kept, "чужой").unwrap();
+        assert!(!app.keep_original(0, &out).unwrap());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "чужой");
         let img = image::open(out).unwrap().to_rgb8();
         assert_eq!((img.get_pixel(10, 10).0, img.get_pixel(10, 11).0), ([0; 3], [250; 3]));
         assert!(app.export(0, &root.join("src"), "png", 95, &[]).is_err());

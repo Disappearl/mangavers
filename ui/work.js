@@ -3,7 +3,7 @@
 import { S, api, mine, toast, tried, page, texts, selected, styleOf, lookOf, saveTexts, saveChapter, reread, curRow, nextFree, pageNo, plural } from './state.js';
 import { redraw, scene, stale, reveal } from './view.js';
 import { shapeOf } from './fit.js';
-import { newId, halves, glue } from './script.js';
+import { newId, halves, glue, rowsOf, unpin } from './script.js';
 
 let paintPanels = () => {};
 export const setPanels = (f) => (paintPanels = f);
@@ -32,8 +32,16 @@ function back(i, s) {
   reread();
 }
 
+/** Правку должно быть видно: оригинальный скан уступает место своей странице. */
+function show() {
+  if (!S.compare) return;
+  S.compare = false;
+  refresh('hint');
+}
+
 /** Меняет тексты и запоминает, как было. Одинаковые правки подряд (ползунок, перетаскивание) — один шаг. */
 export function change(f, tag = '', i = S.page) {
+  show();
   const h = past(i);
   const top = h.undo.at(-1);
   const same = tag && top?.tag === tag && Date.now() - top.at < 900;
@@ -62,12 +70,13 @@ export const step = tried(async (undo) => {
     else toast(undo ? 'Отменять больше нечего' : 'Возвращать нечего');
     return refresh('hint');
   }
+  show();
   const to = undo ? 'redo' : 'undo';
   h[to].push(e);
   const line = e.own && S.script.find((r) => r.id === e.own[0]);
   if (line) line.style = e.own[undo ? 1 : 2];
   if (e.before) back(i, undo ? e.before : e.after);
-  refresh('rows', 'look', 'hint');
+  refresh('rows', 'look', 'opts', 'hint');
   await e.wait;
   if (e.px && S.chapter?.id === c) {
     const v = await engine();
@@ -218,6 +227,9 @@ export function replaceText(t) {
   change(() => {
     const style = styleOf(row.style).id;
     if (style !== t.style) t.look = {};
+    // Строки и предел букв подгоняли под прежние слова.
+    if (t.fit?.lines === rowsOf(t.text)) delete t.fit.lines;
+    if (t.fit) delete t.fit.max;
     Object.assign(t, { text: row.text, row: row.id, style });
     S.sel = [];
   });
@@ -382,8 +394,20 @@ export function nudge(dx, dy) {
   redraw();
 }
 export function editText(value) {
-  change(() => selected().forEach((t) => (t.text = value)), 'text');
+  change(() => selected().forEach((t) => {
+    // Строки, закреплённые правкой на странице, остаются за человеком.
+    if (t.fit?.lines === rowsOf(t.text)) t.fit.lines = rowsOf(value);
+    t.text = value;
+  }), 'text');
   redraw();
+}
+/** Снова разбивает реплику на строки сама. */
+export function reflow(t) {
+  change(() => {
+    t.text = unpin(t.text);
+    if (t.fit) delete t.fit.lines;
+  });
+  refresh('look', 'opts');
 }
 export function setStyle(id) {
   const list = selected();

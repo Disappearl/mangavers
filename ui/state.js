@@ -1,5 +1,6 @@
 // Общее состояние окна и связь с движком.
 
+import { ACTIONS, STYLE_KEYS, keyName, keysOf, upgradeKeys } from './keys.js';
 import { LOOK, FIT } from './draw.js';
 import { ordered, parse, newId } from './script.js';
 
@@ -83,7 +84,7 @@ export const tried = (f) => async (...a) => {
 export const S = {
   chapter: null, page: 0, pages: [], rows: [], script: [], cur: null, style: null,
   // armed — строку сценария выбрал сам человек: щелчок по занятому баблу заменит в нём текст.
-  sel: [], tool: 'type', armed: false, settings: null, hover: null, over: null, compare: false, job: null, folder: '',
+  sel: [], tool: 'type', armed: false, settings: null, hover: null, over: null, compare: false, job: null,
 };
 
 export const page = () => S.pages[S.page];
@@ -134,9 +135,13 @@ export function reread() {
   for (const r of S.rows) [r.at, r.set] = at.get(r.id) || [];
 }
 export const sorted = () => ordered(S.settings.styles, S.settings.folders);
-/** Клавиши стилей, Alt и цифра, по порядку на клавиатуре. */
-export const KEYS = '1234567890';
-export const freeKey = (g = S.settings) => [...KEYS].find((k) => !g.styles.some((s) => s.hot === k));
+/** Пока открыта папка, у её стилей своя десятка клавиш. */
+export const hotKey = () => (S.settings.folder ? 'hotIn' : 'hot');
+export const hotOf = (s) => (!S.settings.folder || s.folder === S.settings.folder ? s[hotKey()] : undefined);
+export const freeKey = (g = S.settings, dir = '') => STYLE_KEYS.find((k) => !g.styles.some((s) => (dir ? s.folder === dir && s.hotIn === k : s.hot === k)) && !Object.keys(ACTIONS).some((id) => keysOf(g, id).includes(k)));
+/** Клавиша действия для подсказок. */
+export const keyText = (id) => keysOf(S.settings, id).map(keyName)[0] || '';
+export const withKey = (text, id) => (keyText(id) ? `${text} (${keyText(id)})` : text);
 export const curRow = () => S.rows.find((r) => r.id === S.cur && r.kind === 'line');
 /** Следующая ещё не поставленная реплика после строки id, а если дальше таких нет — первая пропущенная. */
 export function nextFree(id) {
@@ -158,10 +163,10 @@ export function firstSettings(old, fonts) {
   const first = (...n) => n.map(has).find(Boolean) || has('Comic Sans MS') || fonts.find((f) => f.cyrillic)?.name || fonts[0]?.name || '';
   const st = (name, prefixes, tint, look) => ({ id: newId(), name, folder: '', prefixes, tint, look });
   const base = {
-    styles: null, folders: [], main: null, fit: { ...FIT }, ignore: ['##'], tags: [],
-    brush: 26, engine: 'auto', shape: 'brush', area: 'letters', color: '#ffffff', free: true, sfx: false,
+    styles: null, folders: [], folder: '', keys: {}, main: null, fit: { ...FIT }, ignore: ['##'], tags: [],
+    brush: 26, engine: 'auto', shape: 'brush', area: 'letters', color: '#ffffff', even: false, free: true, sfx: false,
     open: ['style', 'colors'], swatches: ['#000000', '#ffffff', '#e5484d', '#2f7fd1'],
-    out: { format: 'png', quality: 95, texts: true, all: true, dir: '' },
+    out: { format: 'png', quality: 95, texts: true, all: true, orig: true, dir: '' },
   };
   const g = { ...base, ...old, fit: { ...base.fit, ...old?.fit }, out: { ...base.out, ...old?.out } };
   // Рамка стала отдельным инструментом.
@@ -178,6 +183,11 @@ export function firstSettings(old, fonts) {
     ];
     g.main = g.styles[0].id;
   }
-  if (!g.styles.some((s) => s.hot)) ordered(g.styles, g.folders).forEach((s) => (s.hot = freeKey(g)));
+  upgradeKeys(g);
+  if (g.styles.every((s) => s.hot === undefined)) ordered(g.styles, g.folders).forEach((s) => (s.hot = freeKey(g)));
+  for (const f of g.folders) {
+    const own = ordered(g.styles, g.folders).filter((s) => s.folder === f.id);
+    if (own.every((s) => s.hotIn === undefined)) own.forEach((s) => (s.hotIn = freeKey(g, f.id)));
+  }
   return g;
 }

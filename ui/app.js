@@ -1,12 +1,15 @@
 // Окно «Чистовика»: запуск, холст под мышкой, клавиши, глава, сохранение, обновление.
 
-import { $, h, icon, S, api, mine, toast, tried, clamp, page, texts, selected, firstSettings, saveSettings, saveChapter, flushAll, reread, curRow, pageNo, plural } from './state.js';
+import { $, h, icon, S, api, mine, toast, tried, clamp, page, texts, selected, firstSettings, saveSettings, saveChapter, flushAll, reread, curRow, hotOf, keyText, withKey, pageNo, plural } from './state.js';
 import { setFonts, fontReady, render } from './draw.js';
-import { view, redraw, toPage, fitPage, zoomAt, pan, textAt, regionAt, local, handles, scene, setOnMove, dropTiles, forgetTexts } from './view.js';
+import { view, redraw, toPage, fitPage, zoomAt, pan, textAt, regionAt, local, handles, picture, scene, setOnMove, dropTiles, forgetTexts } from './view.js';
+import { edit, caret, word } from './edit.js';
+import { comboOf, keysOf } from './keys.js';
 import { reconcile } from './script.js';
+import { stretch } from './fit.js';
 import { lookOf, fitOf } from './state.js';
 import * as W from './work.js';
-import { paint, paintAll, setGo, setTool, toggleSpots, openPop, closePop, item, fontsChanged, typerStyles } from './panels.js';
+import { paint, paintAll, setGo, setTool, toggleSpots, keysMenu, openPop, closePop, item, fontsChanged, typerStyles } from './panels.js';
 
 const cv = $('#cv');
 const el = Object.fromEntries(['bar', 'work', 'start', 'acts', 'chapter', 'rows', 'raw', 'zoom', 'drop', 'update'].map((k) => [k, document.getElementById(k)]));
@@ -23,6 +26,7 @@ function enter(ch) {
   S.sel = [];
   S.hover = null;
   S.job = null;
+  S.compare = false;
   job();
   view.set = false;
   W.forgetHistory();
@@ -161,18 +165,24 @@ const mode = () => (space ? 'hand' : S.tool);
 
 cv.addEventListener('pointerdown', (e) => {
   if (!S.chapter) return;
-  cv.focus({ preventScroll: true });
-  cv.setPointerCapture(e.pointerId);
   const pt = toPage(e);
+  // Щелчок внутри правимого текста переставляет курсор, любой другой заканчивает правку.
+  const inside = scene.edit && (e.button === 1 || (e.button === 0 && !grip(pt) && textAt(pt)?.id === scene.edit.id));
+  if (!inside) cv.focus({ preventScroll: true });
+  cv.setPointerCapture(e.pointerId);
   const base = { x: e.clientX, y: e.clientY, pt, moved: false };
   if (e.button === 1 || mode() === 'hand') return void (drag = { ...base, kind: 'pan' });
   if (e.button !== 0 || S.compare) return;
+  if (inside) {
+    caret(pt, e.shiftKey);
+    return void (drag = { ...base, kind: 'caret' });
+  }
   if (S.tool === 'type') {
     const one = S.sel.length === 1 && selected()[0];
     if (one) {
       const q = local(one, pt);
       const grip = handles(one).find(([a, b]) => Math.hypot(a - q[0], b - q[1]) < 11 / view.z);
-      if (grip) return void (drag = { ...base, kind: grip[2] === 'rot' ? 'rot' : 'size', side: grip[2], t: one, was: structuredClone(one) });
+      if (grip) return void (drag = { ...base, kind: grip[2] === 'rot' ? 'rot' : 'size', side: grip[2], t: one, was: structuredClone(one), size: picture(one).pic?.layout.size });
     }
     const t = textAt(pt);
     if (t && !e.shiftKey && W.swaps(t)) return void (drag = { ...base, kind: 'swap', t });
@@ -191,6 +201,9 @@ cv.addEventListener('pointerdown', (e) => {
   redraw();
 });
 
+// Иначе браузер заберёт у текста клавиатуру.
+cv.addEventListener('mousedown', (e) => scene.edit && e.preventDefault());
+
 cv.addEventListener('pointermove', (e) => {
   if (!S.chapter) return;
   const pt = toPage(e);
@@ -205,7 +218,7 @@ cv.addEventListener('pointermove', (e) => {
       paint('hint');
     }
     const cross = S.tool === 'area' || (S.tool === 'clean' && S.settings.shape !== 'brush');
-    cv.style.cursor = mode() === 'hand' ? 'grab' : S.tool === 'type' ? grip(pt) || (over ? (W.swaps(over) ? 'pointer' : 'move') : r ? 'pointer' : 'crosshair') : cross ? 'crosshair' : 'none';
+    cv.style.cursor = mode() === 'hand' ? 'grab' : S.tool === 'type' ? grip(pt) || (over ? (W.swaps(over) ? 'pointer' : over.id === scene.edit?.id ? 'text' : 'move') : r ? 'pointer' : 'crosshair') : cross ? 'crosshair' : 'none';
     redraw();
     return;
   }
@@ -221,7 +234,8 @@ cv.addEventListener('pointermove', (e) => {
   if (drag.kind === 'pan') {
     cv.style.cursor = 'grabbing';
     pan(e.movementX, e.movementY);
-  } else if (drag.kind === 'move') {
+  } else if (drag.kind === 'caret') caret(pt, true);
+  else if (drag.kind === 'move') {
     // Shift держит направление.
     const [ax, ay] = e.shiftKey ? (Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]) : [dx, dy];
     W.change(() => drag.was.forEach(([t, x, y]) => ((t.x = x + ax), (t.y = y + ay))), 'move');
@@ -254,6 +268,7 @@ cv.addEventListener('pointerup', (e) => {
   drag = null;
   if (!d) return;
   if (d.kind === 'swap') W.replaceText(d.t);
+  else if (d.kind === 'move' && !d.moved && !e.shiftKey && S.sel.length === 1) edit(selected()[0], d.pt);
   else if (d.kind === 'frame') {
     const f = scene.frame;
     scene.frame = null;
@@ -285,12 +300,7 @@ cv.addEventListener('pointerleave', () => {
   }
   redraw();
 });
-cv.addEventListener('dblclick', (e) => {
-  if (S.tool !== 'type' || !textAt(toPage(e))) return;
-  const a = $('.who textarea');
-  a?.focus();
-  a?.select();
-});
+cv.addEventListener('dblclick', () => scene.edit && word());
 
 function grip(pt) {
   const one = S.sel.length === 1 && selected()[0];
@@ -299,29 +309,23 @@ function grip(pt) {
   const g = handles(one).find(([a, b]) => Math.hypot(a - q[0], b - q[1]) < 11 / view.z);
   return g ? (g[2] === 'rot' ? 'alias' : `${g[2]}-resize`) : '';
 }
-/** Тянем край рамки: противоположный стоит на месте, форма бабла растягивается вместе с рамкой. */
+/** Тянут рамку: буквы меняются вместе с ней. Shift держит пропорции, Alt — середину, галочка заменяет обе клавиши. */
 function resize(pt, e) {
-  const { was, side, t } = drag;
+  const { was, side, t, size } = drag;
+  const { even } = S.settings;
+  const { w, h, mx, my, least, most } = stretch(was, side, local(was, pt), e.shiftKey || even, e.altKey || even);
   const a = (was.rot * Math.PI) / 180;
-  const [qx, qy] = local(was, pt);
-  let [l, r, u, b] = [-was.w / 2, was.w / 2, -was.h / 2, was.h / 2];
-  if (side.includes('w')) l = Math.min(qx, r - 14);
-  if (side.includes('e')) r = Math.max(qx, l + 14);
-  if (side.includes('n')) u = Math.min(qy, b - 14);
-  if (side.includes('s')) b = Math.max(qy, u + 14);
-  if (e.altKey) {
-    const m = Math.max(Math.abs(l), Math.abs(r));
-    const n = Math.max(Math.abs(u), Math.abs(b));
-    if (/[we]/.test(side)) [l, r] = [-m, m].map((v) => (side.includes('w') ? Math.sign(v) * Math.abs(l) : Math.sign(v) * Math.abs(r)));
-    if (/[ns]/.test(side)) [u, b] = [-n, n].map((v) => (side.includes('n') ? Math.sign(v) * Math.abs(u) : Math.sign(v) * Math.abs(b)));
-  }
-  const [mx, my] = [(l + r) / 2, (u + b) / 2];
+  const fixed = lookOf(was).size;
   W.change(() => {
-    t.w = r - l;
-    t.h = b - u;
+    t.w = w;
+    t.h = h;
     t.x = was.x + mx * Math.cos(a) - my * Math.sin(a);
     t.y = was.y + mx * Math.sin(a) + my * Math.cos(a);
+    if (fixed) t.look = { ...was.look, size: Math.max(7, fixed * least) };
+    // Растянули одну сторону: буквы могут подрасти, а влезут ли, проверит раскладка.
+    else if (size) t.fit = { ...was.fit, max: Math.max(7, size * most) };
   }, 'size');
+  paint('look', 'opts');
 }
 const pipette = tried(async ([x, y]) => {
   const p = page();
@@ -352,14 +356,15 @@ function brushBy(k) {
 
 cv.addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  if (!S.chapter) return;
+  // На оригинальном скане текста не видно, и меню правило бы его вслепую.
+  if (!S.chapter || S.compare) return;
   const pt = toPage(e);
   const t = textAt(pt);
   const r = regionAt(pt, true);
   const kids = [];
   if (t) {
     if (!S.sel.includes(t.id)) W.select([t.id]);
-    kids.push(item('Править текст', () => cv.dispatchEvent(new MouseEvent('dblclick', e)), { ico: 'pen' }), item('Копия', W.duplicate, { ico: 'files', note: 'Ctrl+D' }), item('Убрать реплику', W.removeSelected, { ico: 'trash', note: 'Delete' }));
+    kids.push(item('Править текст', () => edit(t, pt), { ico: 'pen' }), (t.text.includes('\n') || t.fit?.lines) && item('Разбить на строки заново', () => W.reflow(t), { ico: 'sync' }), item('Копия', W.duplicate, { ico: 'files', note: keyText('copy') }), item('Убрать реплику', W.removeSelected, { ico: 'trash', note: keyText('remove') }));
   }
   if (r) {
     if (t) kids.push(h('hr'));
@@ -370,13 +375,53 @@ cv.addEventListener('contextmenu', (e) => {
       item('Очистить через LaMa', () => W.cleanRegion(r, 'lama')), item('Залить фоном', () => W.cleanRegion(r, 'fill')),
       item('Вернуть оригинал', () => W.restoreRegion(r), { ico: 'back' }));
   }
-  if (!kids.length) kids.push(item('Найти баблы заново', () => W.detect(S.page, true)), item('Страница целиком', fitPage, { note: '0' }));
+  if (!kids.length) kids.push(item('Найти баблы заново', () => W.detect(S.page, true)), item('Страница целиком', fitPage, { note: keyText('fit') }));
   openPop({ x: e.clientX, y: e.clientY }, ...kids);
 });
 
 // ---------- клавиши ----------
 
 const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !['range', 'checkbox', 'color'].includes(e.target.type);
+/** Что делает каждое действие из keys.js. Если вернулась функция, она сработает, когда клавишу отпустят. */
+const RUN = {
+  ...Object.fromEntries(['type', 'area', 'clean', 'back', 'paint', 'hand'].map((k) => [k, () => setTool(k)])),
+  pan: () => {
+    space = true;
+    cv.style.cursor = 'grab';
+    return () => {
+      space = false;
+      cv.style.cursor = '';
+    };
+  },
+  smaller: () => brushBy(1 / 1.15),
+  bigger: () => brushBy(1.15),
+  orig: () => compare(!S.compare),
+  compare: () => {
+    compare(true);
+    return () => compare(false);
+  },
+  spots: toggleSpots,
+  fit: fitPage,
+  full: () => zoomAt(1),
+  closer: () => zoomAt(view.z * 1.25),
+  farther: () => zoomAt(view.z / 1.25),
+  next: () => go(S.page + 1),
+  prev: () => go(S.page - 1),
+  undo: () => W.step(true),
+  redo: () => W.step(false),
+  copy: W.duplicate,
+  all: () => {
+    S.tool = 'type';
+    W.select(texts().map((t) => t.id));
+    paint('tools');
+  },
+  remove: W.removeSelected,
+  paste: () => pasteScript(),
+  save: () => saveMenu(),
+  load: () => loadMenu(),
+};
+/** Зажатые клавиши, которые надо доделать при отпускании. */
+const held = new Map();
 addEventListener('keydown', (e) => {
   const c = e.code;
   if (c === 'Escape') {
@@ -389,38 +434,25 @@ addEventListener('keydown', (e) => {
   if (!S.chapter) return;
   if (el.work.inert) return;
   const ctrl = e.ctrlKey || e.metaKey;
-  const hot = e.altKey && !ctrl && el.raw.hidden && c.startsWith('Digit') && S.settings.styles.find((s) => s.hot === c.at(-1));
-  if (hot) return e.preventDefault(), W.setStyle(hot.id);
-  if (ctrl && c === 'KeyS') return e.preventDefault(), saveMenu();
-  if (ctrl && c === 'KeyO') return e.preventDefault(), loadMenu();
-  if (typing(e)) return;
-  const hit = () => (e.preventDefault(), true);
-  if (ctrl && (c === 'KeyY' || (c === 'KeyZ' && e.shiftKey))) return hit() && W.step(false);
-  if (ctrl && c === 'KeyZ') return hit() && W.step(true);
-  if (ctrl && c === 'KeyD') return hit() && W.duplicate();
-  if (ctrl && c === 'KeyA') return hit() && (S.tool = 'type', W.select(texts().map((t) => t.id)), paint('tools'));
-  if (ctrl && c === 'KeyV') return hit() && pasteScript();
-  if (ctrl && (c === 'Equal' || c === 'NumpadAdd')) return hit() && zoomAt(view.z * 1.25);
-  if (ctrl && (c === 'Minus' || c === 'NumpadSubtract')) return hit() && zoomAt(view.z / 1.25);
-  if (ctrl) return;
-  if (e.altKey) return;
-  const tool = { KeyV: 'type', KeyT: 'type', KeyR: 'area', KeyB: 'clean', KeyE: 'back', KeyP: 'paint', KeyH: 'hand' }[c];
-  if (tool) return hit() && setTool(tool);
-  if (c === 'Space') {
-    hit();
-    space = true;
-    cv.style.cursor = 'grab';
-  } else if (c === 'KeyQ') compare(true);
-  else if (c === 'KeyN') toggleSpots();
-  else if (c === 'BracketLeft') brushBy(1 / 1.15);
-  else if (c === 'BracketRight') brushBy(1.15);
-  else if (c === 'Digit0' || c === 'Numpad0') fitPage();
-  else if (c === 'Digit1' || c === 'Numpad1') zoomAt(1);
-  else if (c === 'PageDown') hit() && go(S.page + 1);
-  else if (c === 'PageUp') hit() && go(S.page - 1);
-  else if (c === 'Delete' || c === 'Backspace') W.removeSelected();
-  else if (c.startsWith('Arrow')) {
-    hit();
+  const combo = comboOf(e);
+  // Лишний Shift не мешает одиночной клавише, но Ctrl+Shift+Z — не то же, что Ctrl+Z.
+  for (const k of combo ? [combo, combo.replace(/^Shift\+/, '')] : []) {
+    const style = el.raw.hidden && S.settings.styles.find((s) => hotOf(s) === k);
+    const id = !style && Object.keys(RUN).find((x) => keysOf(S.settings, x).includes(k));
+    if (!style && !id) continue;
+    // Пока человек печатает, буквы идут в текст.
+    if (typing(e) && !(style ? e.altKey : ['save', 'load'].includes(id) && (ctrl || e.altKey))) return;
+    e.preventDefault();
+    if (style) return W.setStyle(style.id);
+    // Долгое нажатие не должно щёлкать переключателем туда-сюда.
+    if (e.repeat && ['orig', 'spots'].includes(id)) return;
+    const end = RUN[id]();
+    if (typeof end === 'function') held.set(c, end);
+    return;
+  }
+  if (typing(e) || ctrl || e.altKey) return;
+  if (c.startsWith('Arrow')) {
+    e.preventDefault();
     const [x, y] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[c];
     const k = e.shiftKey ? 10 : 1;
     if (S.sel.length) W.nudge(x * k, y * k);
@@ -433,15 +465,12 @@ addEventListener('keydown', (e) => {
   }
 });
 addEventListener('keyup', (e) => {
-  if (e.code === 'Space') {
-    space = false;
-    cv.style.cursor = '';
-  }
-  if (e.code === 'KeyQ') compare(false);
+  held.get(e.code)?.();
+  held.delete(e.code);
 });
 addEventListener('blur', () => {
-  space = false;
-  compare(false);
+  held.forEach((end) => end());
+  held.clear();
 });
 function compare(on) {
   if (S.compare === on) return;
@@ -564,9 +593,11 @@ function saveMenu() {
     saveSettings();
   } });
   const q = h('div.f', 'Качество', r, val);
+  const own = h('input', { type: 'checkbox', checked: o.orig, onchange: () => ((o.orig = own.checked), saveSettings()) });
   openPop($('#save'), h('div.form',
     h('div.f.wide', 'Страницы', seg([[true, 'Вся глава'], [false, 'Эта']], 'all')),
     h('div.f.wide', 'Что', seg([[true, 'С текстом'], [false, 'Только клин']], 'texts')),
+    h('label.check', { title: 'Нетронутые сканы лягут в подпапку «Оригинал»' }, own, 'И оригинал рядом'),
     h('div.f.wide', 'Формат', seg([['png', 'PNG'], ['jpg', 'JPG'], ['webp', 'WebP']], 'format')), q,
     h('div.f.wide', 'Папка', h('button.pick', { title: dir, onclick: tried(async () => {
       const p = await api('pick/out', 0);
@@ -591,6 +622,7 @@ const saveAll = tried(async (dir, only) => {
   const tall = list.map((i) => S.pages[i]).find((p) => Math.max(p.w, p.h) > most);
   const b = $('#save');
   let to = dir;
+  const stale = [];
   try {
     if (tall) throw new Error(`Страница ${tall.name} выше ${most} точек, ${o.format === 'webp' ? 'WebP' : 'JPG'} такие не хранит. Выберите ${tall.h > 65535 ? 'PNG' : 'PNG или JPG'}.`);
     await flushAll();
@@ -599,16 +631,18 @@ const saveAll = tried(async (dir, only) => {
       const typed = only || o.texts;
       const body = typed ? await layers(i) : new Uint8Array();
       const mark = print(i);
-      const file = await mine(`page/${i}/export?dir=${encodeURIComponent(dir)}&format=${o.format}&quality=${o.quality}`, body);
-      if (!file) return;
-      to = file.slice(0, file.lastIndexOf('\\'));
+      const r = await mine(`page/${i}/export?dir=${encodeURIComponent(dir)}&format=${o.format}&quality=${o.quality}${o.orig ? '&orig=1' : ''}`, body);
+      if (!r) return;
+      to = r.file.slice(0, r.file.lastIndexOf('\\'));
+      if (r.stale) stale.push(S.pages[i].name);
       // Без текста страница сохранена не вся, если он на ней есть.
       if (typed || !texts(i).length) {
         S.pages[i].saved = mark;
         await mine(`page/${i}/saved`, mark);
       }
     }
-    toast(`Сохранено: ${plural(list.length, 'страница', 'страницы', 'страниц')}`, { act: ['Открыть папку', tried(() => api('reveal', to))], ms: 9000 });
+    const old = stale.length ? `. В папке «Оригинал» остались прежние сканы: ${stale.slice(0, 6).join(', ')}${stale.length > 6 ? ` и ещё ${stale.length - 6}` : ''}. Нужны новые — уберите старые и сохраните ещё раз` : '';
+    toast(`Сохранено: ${plural(list.length, 'страница', 'страницы', 'страниц')}${old}`, { act: ['Открыть папку', tried(() => api('reveal', to))], ms: old ? 20000 : 9000 });
     return true;
   } finally {
     saving = false;
@@ -772,6 +806,7 @@ $('#settings').onclick = (e) => {
   } });
   openPop(at, h('div.form', h('h2', 'Сценарий'), line('Строки с таким началом — заметки', 'ignore'), line('Эти метки вырезать из реплик', 'tags'),
     h('h2', 'Раскладка'), h('label.check', sense, 'Ставить реплики по смыслу, а не по порядку'),
+    h('h2', 'Клавиши'), h('button.pick', { onclick: () => (closePop(), keysMenu(at)) }, h('span', 'Настроить клавиши')),
     h('h2', 'Программа'), h('p', `Версия ${info.version}. Считает ${S.gpu === false ? 'на процессоре, медленнее обычного' : 'на видеокарте'}.`),
     h('p', ...[...new Set(info.models.map((m) => `${m.title}: ${m.source}`))].flatMap((t) => [t, h('br')]), 'Правила сценария: TyperTools, © 2017 Swirt, MIT')));
 };
@@ -879,8 +914,8 @@ function event(v) {
 // ---------- окно программы ----------
 
 setOnMove(() => {
-  el.zoom.replaceChildren(h('button', { title: 'Меньше (Ctrl и минус)', onclick: () => zoomAt(view.z / 1.25) }, '−'),
-    h('button', { title: 'Страница целиком (0)', onclick: fitPage }, `${Math.round(view.z * 100)}%`), h('button', { title: 'Больше (Ctrl и плюс)', onclick: () => zoomAt(view.z * 1.25) }, '+'));
+  el.zoom.replaceChildren(h('button', { title: withKey('Меньше', 'farther'), onclick: () => zoomAt(view.z / 1.25) }, '−'),
+    h('button', { title: withKey('Страница целиком', 'fit'), onclick: fitPage }, `${Math.round(view.z * 100)}%`), h('button', { title: withKey('Больше', 'closer'), onclick: () => zoomAt(view.z * 1.25) }, '+'));
 });
 if (window.__TAURI__) {
   const w = window.__TAURI__.window.getCurrentWindow();

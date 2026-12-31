@@ -40,7 +40,9 @@ export function atoms(s, measure, soft) {
   const re = /\n|(?:(?<=^|\n)[–—-][ \t]+)?[^\s\n]+(?:[ \t]+[–—-](?=\s|$))?/g;
   for (let m; (m = re.exec(s)); ) {
     if (m[0] === '\n') {
-      if (out.length) out.at(-1).after = 'para';
+      // Второй перенос подряд — пустая строка.
+      if (!out.length || out.at(-1).after === 'para') out.push({ from: m.index, to: m.index, w: 0, n: 0 });
+      out.at(-1).after = 'para';
       continue;
     }
     const cuts = [];
@@ -54,6 +56,7 @@ export function atoms(s, measure, soft) {
       from = k;
     }
   }
+  while (out.length && !out.at(-1).n) out.pop();
   if (out.length) out.at(-1).after = 'end';
   return out;
 }
@@ -129,6 +132,8 @@ export function fit(A, { wide, height, cap, lead, space, hyphen, min = 7, max = 
   if (!A.length) return null;
   const total = A.reduce((s, a) => s + a.w + (a.after === 'space' ? space : 0), 0);
   const paras = A.filter((a) => a.after === 'para').length + 1;
+  // Меньше строк, чем разбил сам человек, не бывает.
+  if (lines) lines = Math.max(lines, paras);
   const at = (s, relax = 1) => {
     const lh = lead * s;
     const most = lines || Math.max(paras, Math.floor((height * relax - cap * s) / lh + 1.001));
@@ -214,4 +219,22 @@ export function widthIn({ w, h, shape }, y0, y1) {
   let half = 1;
   for (let i = row(y0); i <= row(y1); i++) half = Math.min(half, -shape[i][0], shape[i][1]);
   return Math.max(0, half * w);
+}
+
+/**
+ * Рамку w × h тянут за сторону side в точку [qx, qy] от её середины. keep держит пропорции, mid — середину на месте.
+ * Отвечает новым размером, сдвигом середины и тем, во сколько раз меняются буквы: least — свой размер, most — подобранный.
+ */
+export function stretch(was, side, [qx, qy], keep, mid) {
+  const [sx, sy] = [side.includes('e') - side.includes('w'), side.includes('s') - side.includes('n')];
+  let w = sx ? Math.max(14, mid ? 2 * sx * qx : sx * qx + was.w / 2) : was.w;
+  let h = sy ? Math.max(14, mid ? 2 * sy * qy : sy * qy + was.h / 2) : was.h;
+  if (keep) {
+    const k = Math.max(sx && sy ? (w / was.w + h / was.h) / 2 : sx ? w / was.w : h / was.h, 14 / Math.min(was.w, was.h));
+    [w, h] = [was.w * k, was.h * k];
+  }
+  const [kw, kh] = [w / was.w, h / was.h];
+  const least = Math.min(kw, kh);
+  const [mx, my] = mid ? [0, 0] : [(sx * (w - was.w)) / 2, (sy * (h - was.h)) / 2];
+  return { w, h, mx, my, least, most: Math.min(1, least) * Math.sqrt(Math.max(1, kw) * Math.max(1, kh)) };
 }

@@ -1,7 +1,7 @@
 // Отрисовка текста: одна и та же для экрана и для сохранения, меняется только масштаб.
 
 import { atoms, fit, widthIn } from './fit.js';
-import { markup } from './script.js';
+import { markup, SHY } from './script.js';
 
 /** Вид текста. Размеры — в точках страницы, max: 0 — предел подбирается по ширине страницы. */
 export const LOOK = {
@@ -79,7 +79,7 @@ const EDGE = /^[\s.,!?…:;"'«»„“”()\-–—*~]+|[\s.,!?…:;"'«»„�
 export function layout(t, look, f, page) {
   const { s: src, f: marks } = markup(t.text);
   const thin = look.width / 100;
-  const s = look.caps ? [...src].map((c) => (c.toUpperCase().length === 1 ? c.toUpperCase() : c)).join('') : src;
+  const s = (look.caps ? [...src].map((c) => (c.toUpperCase().length === 1 ? c.toUpperCase() : c)).join('') : src).replaceAll(`${SHY}\n`, '-\n');
   const width = (a, b) => {
     let w = 0;
     for (let i = a; i < b; ) {
@@ -147,14 +147,14 @@ export function layout(t, look, f, page) {
         shift = look.align === 'center' ? (pw(tail) - pw(head)) / 2 : look.align === 'left' ? -pw(head) : pw(tail);
       }
     }
-    lines.push({ segs, w, shift, y: top + cap * size + i * lead * size });
+    lines.push({ segs, w, shift, from: a, to: b, soft, y: top + cap * size + i * lead * size });
     from = e + 1;
   });
   const most = Math.max(...lines.map((l) => l.w));
   for (const l of lines) l.x = (look.align === 'center' ? -l.w / 2 : look.align === 'left' ? -most / 2 : most / 2 - l.w) + l.shift;
   const x0 = Math.min(...lines.map((l) => l.x));
   const x1 = Math.max(...lines.map((l) => l.x + l.w));
-  return { lines, size, over: !!r.over, x0, x1, y0: top - size * 0.12, y1: lines.at(-1).y + size * 0.28 };
+  return { lines, size, cap, lead, width, over: !!r.over, x0, x1, y0: top - size * 0.12, y1: lines.at(-1).y + size * 0.28 };
 }
 
 // ---------- рисование ----------

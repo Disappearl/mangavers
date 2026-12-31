@@ -267,7 +267,9 @@ fn page(app: &Arc<App>, q: &Req, post: bool, i: usize, act: &str) -> Result<Res>
             if !dir.is_absolute() {
                 bail!("Не выбрана папка.");
             }
-            json!(app.export(i, dir, q.arg("format"), q.num("quality").unwrap_or(95) as u8, &q.body)?)
+            let out = app.export(i, dir, q.arg("format"), q.num("quality").unwrap_or(95) as u8, &q.body)?;
+            let stale = q.arg("orig") == "1" && !app.keep_original(i, &out)?;
+            json!({ "file": out, "stale": stale })
         }
         _ => bail!("нет такого запроса"),
     };
