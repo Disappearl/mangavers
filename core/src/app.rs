@@ -822,10 +822,14 @@ impl App {
         Ok(out)
     }
 
-    /// Сохраняет готовую страницу. `layers` — тексты, нарисованные окном: x, y, w, h (i32) и RGBA.
+    /// Сохраняет готовую страницу. `layers` — тексты, нарисованные окном: x, y, w, h (i32) и RGBA. PSD окно собирает целиком само.
     pub fn export(&self, i: usize, dir: &Path, format: &str, quality: u8, layers: &[u8]) -> Result<PathBuf> {
+        let psd = format == "psd";
+        if psd && !layers.starts_with(b"8BPS") {
+            bail!("файл PSD пришёл не целиком");
+        }
         let mut img = self.page(i, |d| Ok(d.img.clone()))?;
-        let mut rest = layers;
+        let mut rest = if psd { &[][..] } else { layers };
         while rest.len() >= 16 {
             let n = |k: usize| i32::from_le_bytes([rest[k], rest[k + 1], rest[k + 2], rest[k + 3]]);
             let (x, y, w, h) = (n(0), n(4), n(8), n(12));
@@ -836,7 +840,7 @@ impl App {
             over(&mut img, x, y, w, &rest[16..16 + len]);
             rest = &rest[16 + len..];
         }
-        let kind = if ["png", "jpg", "webp"].contains(&format) { format } else { "png" };
+        let kind = if ["png", "jpg", "webp", "psd"].contains(&format) { format } else { "png" };
         let (dir, name) = self.with(|p| (p.out_dir(dir), p.out_name(i, kind)))?;
         std::fs::create_dir_all(&dir)?;
         self.save()?;
@@ -851,6 +855,7 @@ impl App {
         match kind {
             "jpg" => image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(40, 100)).encode_image(&img)?,
             "webp" => image::codecs::webp::WebPEncoder::new_lossless(&mut bytes).write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)?,
+            "psd" => bytes.extend_from_slice(layers),
             _ => PngEncoder::new(&mut bytes).write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)?,
         }
         project::write_safe(&out, &bytes)?;
@@ -1096,6 +1101,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "чужой");
         let img = image::open(out).unwrap().to_rgb8();
         assert_eq!((img.get_pixel(10, 10).0, img.get_pixel(10, 11).0), ([0; 3], [250; 3]));
+        // PSD собирает окно, движок кладёт его как есть и обрывок не пишет.
+        let psd = app.export(0, &root.join("out"), "psd", 95, b"8BPS...").unwrap();
+        assert_eq!((psd.extension().unwrap().to_str(), std::fs::read(&psd).unwrap()), (Some("psd"), b"8BPS...".to_vec()));
+        assert!(app.export(0, &root.join("out"), "psd", 95, &layer).is_err());
         // Выбрали папку самих сканов: готовое ложится в подпапку, скан цел.
         let src = root.join("src");
         let scan = std::fs::read(src.join("1.png")).unwrap();

@@ -14,7 +14,7 @@ pub struct Sense {
     mids: HashMap<usize, Vec<f32>>,
 }
 
-/// Обычные фразы на четырёх языках: русский, японский, английский, китайский.
+/// Обычные фразы на пяти языках: русский, японский, английский, китайский, корейский.
 const PLAIN: &str = include_str!("plain.txt");
 
 const UNKNOWN: i64 = 100;
@@ -89,6 +89,7 @@ fn tongue(text: &str) -> usize {
     match () {
         _ if has('\u{400}', '\u{4FF}') => 0,
         _ if has('\u{3041}', '\u{30FA}') => 1,
+        _ if has('\u{AC00}', '\u{D7A3}') => 4,
         _ if has('\u{4E00}', '\u{9FFF}') => 3,
         _ => 2,
     }
@@ -344,8 +345,8 @@ mod tests {
 
     #[test]
     fn common_phrases_are_whole_and_tongues_are_told_apart() {
-        assert!(PLAIN.lines().count() >= 30 && PLAIN.lines().all(|l| l.split('\t').filter(|t| !t.trim().is_empty()).count() == 4));
-        assert_eq!(["Да", "いや", "No", "不是", "気になる"].map(tongue), [0, 1, 2, 3, 1]);
+        assert!(PLAIN.lines().count() >= 30 && PLAIN.lines().all(|l| l.split('\t').filter(|t| !t.trim().is_empty()).count() == 5));
+        assert_eq!(["Да", "いや", "No", "不是", "気になる", "정말?"].map(tongue), [0, 1, 2, 3, 1, 4]);
         assert!(clear(&[1.0, 0.9], &[1.0, 0.0], &[1.0, 0.8], &[1.0, 0.0]) > 0.99);
         assert!(clear(&[1.0, 0.1], &[1.0, 0.0], &[1.0, -0.1], &[1.0, 0.0]) < -0.99);
     }

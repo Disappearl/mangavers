@@ -123,7 +123,7 @@ export function layout(t, look, f, page) {
       const font = fontOf(look, marks[x], size);
       probe.font = fontOf(look, marks[x], UNIT);
       const pw = ((probe.measureText(part).width / UNIT) + (part.length * look.track) / 100) * size * thin;
-      segs.push({ s: part, font, x: w });
+      segs.push({ s: part, mark: marks[x], font, x: w });
       w += pw;
       x = y;
     }
@@ -188,7 +188,6 @@ export function render(t, look, f, page, k) {
       for (const g of l.segs) {
         ctx.save();
         ctx.translate(l.x + g.x, l.y);
-        // shortcut: у сжатых букв и обводка по бокам тоньше; понадобится ровная — обводить готовый силуэт.
         ctx.scale(look.width / 100, 1);
         ctx.font = g.font;
         if (how === 'stroke') {
@@ -201,17 +200,28 @@ export function render(t, look, f, page, k) {
     ctx.restore();
   };
 
+  const outline = (c, color, r) => {
+    c.strokeStyle = color;
+    if (look.width === 100) return glyphs(c, 'stroke', r);
+    // У сжатых букв сжалась бы и кисть: вместо неё водим по кругу готовый силуэт. Меньшие круги — чтобы у точек не было щели.
+    const one = canvas(W * k, H * k);
+    const o = one.getContext('2d');
+    o.fillStyle = color;
+    glyphs(o, 'fill');
+    for (const part of [r, r / 2, r / 4]) {
+      const n = Math.min(64, Math.max(12, Math.ceil(part * k * 6.3)));
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        c.drawImage(one, Math.cos(a) * part * k, Math.sin(a) * part * k);
+      }
+    }
+  };
+
   // Тело: обводки и заливка.
   let body = canvas(W * k, H * k);
   let c = body.getContext('2d');
-  if (look.stroke2 > 0) {
-    c.strokeStyle = look.stroke2C;
-    glyphs(c, 'stroke', look.stroke + look.stroke2);
-  }
-  if (look.stroke > 0) {
-    c.strokeStyle = look.strokeC;
-    glyphs(c, 'stroke', look.stroke);
-  }
+  if (look.stroke2 > 0) outline(c, look.stroke2C, look.stroke + look.stroke2);
+  if (look.stroke > 0) outline(c, look.strokeC, look.stroke);
   if (look.grad) {
     const a = (look.gradA * Math.PI) / 180;
     const [dx, dy] = [Math.cos(a), Math.sin(a)];

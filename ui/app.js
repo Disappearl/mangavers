@@ -1,7 +1,7 @@
 // Окно «Чистовика»: запуск, холст под мышкой, клавиши, глава, сохранение, обновление.
 
 import { $, h, icon, S, api, mine, toast, tried, clamp, page, texts, selected, firstSettings, saveSettings, saveChapter, flushAll, reread, curRow, hotOf, keyText, withKey, pageNo, plural } from './state.js';
-import { setFonts, fontReady, render } from './draw.js';
+import { setFonts, findFont, fontReady, render } from './draw.js';
 import { view, redraw, toPage, fitPage, zoomAt, pan, textAt, regionAt, local, handles, picture, scene, setOnMove, dropTiles, forgetTexts } from './view.js';
 import { edit, caret, word } from './edit.js';
 import { comboOf, keysOf } from './keys.js';
@@ -581,6 +581,7 @@ function saveMenu() {
     const mark = () => {
       all.forEach((b, i) => b.classList.toggle('on', o[k] === list[i][0]));
       if (q) q.hidden = o.format !== 'jpg';
+      if (psd) psd.hidden = o.format !== 'psd';
     };
     queueMicrotask(mark);
     return h('div.seg', ...all);
@@ -593,12 +594,13 @@ function saveMenu() {
     saveSettings();
   } });
   const q = h('div.f', 'Качество', r, val);
+  const psd = h('p', 'Для фотошопа: скан, клин и каждая реплика своим слоем, текст можно править.');
   const own = h('input', { type: 'checkbox', checked: o.orig, onchange: () => ((o.orig = own.checked), saveSettings()) });
   openPop($('#save'), h('div.form',
     h('div.f.wide', 'Страницы', seg([[true, 'Вся глава'], [false, 'Эта']], 'all')),
     h('div.f.wide', 'Что', seg([[true, 'С текстом'], [false, 'Только клин']], 'texts')),
     h('label.check', { title: 'Нетронутые сканы лягут в подпапку «Оригинал»' }, own, 'И оригинал рядом'),
-    h('div.f.wide', 'Формат', seg([['png', 'PNG'], ['jpg', 'JPG'], ['webp', 'WebP']], 'format')), q,
+    h('div.f.wide', 'Формат', seg([['png', 'PNG'], ['jpg', 'JPG'], ['webp', 'WebP'], ['psd', 'PSD']], 'format')), q, psd,
     h('div.f.wide', 'Папка', h('button.pick', { title: dir, onclick: tried(async () => {
       const p = await api('pick/out', 0);
       if (p) o.dir = p[0];
@@ -618,18 +620,18 @@ const saveAll = tried(async (dir, only) => {
   const o = S.settings.out;
   const list = only || (o.all ? S.pages.map((_, i) => i) : [S.page]);
   // Больше точек по стороне эти форматы не хранят.
-  const most = { webp: 16384, jpg: 65535 }[o.format];
+  const most = { webp: 16384, jpg: 65535, psd: 30000 }[o.format];
   const tall = list.map((i) => S.pages[i]).find((p) => Math.max(p.w, p.h) > most);
   const b = $('#save');
   let to = dir;
   const stale = [];
   try {
-    if (tall) throw new Error(`Страница ${tall.name} выше ${most} точек, ${o.format === 'webp' ? 'WebP' : 'JPG'} такие не хранит. Выберите ${tall.h > 65535 ? 'PNG' : 'PNG или JPG'}.`);
+    if (tall) throw new Error(`Страница ${tall.name} выше ${most} точек, ${{ webp: 'WebP', jpg: 'JPG', psd: 'PSD' }[o.format]} такие не хранит. Выберите ${tall.h > 65535 ? 'PNG' : 'PNG или JPG'}.`);
     await flushAll();
     for (const [n, i] of list.entries()) {
       b.textContent = `${n + 1} из ${list.length}`;
       const typed = only || o.texts;
-      const body = typed ? await layers(i) : new Uint8Array();
+      const body = o.format === 'psd' ? await psdFile(i, typed) : typed ? await layers(i) : new Uint8Array();
       const mark = print(i);
       const r = await mine(`page/${i}/export?dir=${encodeURIComponent(dir)}&format=${o.format}&quality=${o.quality}${o.orig ? '&orig=1' : ''}`, body);
       if (!r) return;
@@ -649,30 +651,54 @@ const saveAll = tried(async (dir, only) => {
     b.replaceChildren(icon('save'), 'Сохранить');
   }
 });
-/** Тексты страницы в её настоящем размере: место и точки каждого слоя. */
+/** Реплика на своём месте страницы в её настоящем размере: угол, точки и раскладка. */
+function placed(t, l, p) {
+  const pic = render(t, l, fitOf(t), p, 1);
+  if (!pic) return null;
+  const a = (t.rot * Math.PI) / 180;
+  const pts = [[0, 0], [pic.w, 0], [0, pic.h], [pic.w, pic.h]].map(([x, y]) => [(pic.x + x) * Math.cos(a) - (pic.y + y) * Math.sin(a), (pic.x + x) * Math.sin(a) + (pic.y + y) * Math.cos(a)]);
+  const x0 = Math.max(0, Math.floor(t.x + Math.min(...pts.map((q) => q[0]))));
+  const y0 = Math.max(0, Math.floor(t.y + Math.min(...pts.map((q) => q[1]))));
+  const x1 = Math.min(p.w, Math.ceil(t.x + Math.max(...pts.map((q) => q[0]))));
+  const y1 = Math.min(p.h, Math.ceil(t.y + Math.max(...pts.map((q) => q[1]))));
+  if (x1 <= x0 || y1 <= y0) return null;
+  const c = new OffscreenCanvas(x1 - x0, y1 - y0).getContext('2d', { willReadFrequently: true });
+  c.globalAlpha = l.alpha / 100;
+  c.translate(t.x - x0, t.y - y0);
+  c.rotate(a);
+  c.drawImage(pic.canvas, pic.x, pic.y, pic.canvas.width / pic.k, pic.canvas.height / pic.k);
+  return { x: x0, y: y0, canvas: c.canvas, data: c.getImageData(0, 0, x1 - x0, y1 - y0), layout: pic.layout };
+}
+/** Тексты страницы для движка: место и точки каждого слоя. */
 async function layers(i) {
   const p = S.pages[i];
   const out = [];
   for (const t of p.texts) {
     const l = lookOf(t);
     await fontReady(l.font);
-    const pic = render(t, l, fitOf(t), p, 1);
-    if (!pic) continue;
-    const a = (t.rot * Math.PI) / 180;
-    const pts = [[0, 0], [pic.w, 0], [0, pic.h], [pic.w, pic.h]].map(([x, y]) => [(pic.x + x) * Math.cos(a) - (pic.y + y) * Math.sin(a), (pic.x + x) * Math.sin(a) + (pic.y + y) * Math.cos(a)]);
-    const x0 = Math.max(0, Math.floor(t.x + Math.min(...pts.map((q) => q[0]))));
-    const y0 = Math.max(0, Math.floor(t.y + Math.min(...pts.map((q) => q[1]))));
-    const x1 = Math.min(p.w, Math.ceil(t.x + Math.max(...pts.map((q) => q[0]))));
-    const y1 = Math.min(p.h, Math.ceil(t.y + Math.max(...pts.map((q) => q[1]))));
-    if (x1 <= x0 || y1 <= y0) continue;
-    const c = new OffscreenCanvas(x1 - x0, y1 - y0).getContext('2d', { willReadFrequently: true });
-    c.globalAlpha = l.alpha / 100;
-    c.translate(t.x - x0, t.y - y0);
-    c.rotate(a);
-    c.drawImage(pic.canvas, pic.x, pic.y, pic.canvas.width / pic.k, pic.canvas.height / pic.k);
-    out.push(new Int32Array([x0, y0, x1 - x0, y1 - y0]), c.getImageData(0, 0, x1 - x0, y1 - y0).data);
+    const q = placed(t, l, p);
+    if (q) out.push(new Int32Array([q.x, q.y, q.data.width, q.data.height]), q.data.data);
   }
   return new Blob(out);
+}
+/** Страница слоями для фотошопа. */
+async function psdFile(i, typed) {
+  const p = S.pages[i];
+  const points = async (layer) => new Uint8ClampedArray(await api(`page/${i}/tile?layer=${layer}&x=0&y=0&w=${p.w}&h=${p.h}&c=${S.chapter.id}`, undefined, true));
+  const [{ psdOf }, scan, done] = await Promise.all([import('./psd.js'), points('orig'), points('img')]);
+  const flat = new OffscreenCanvas(p.w, p.h).getContext('2d', { willReadFrequently: true });
+  flat.putImageData(new ImageData(done, p.w, p.h), 0, 0);
+  const list = [];
+  for (const t of typed ? p.texts : []) {
+    const look = lookOf(t);
+    await fontReady(look.font);
+    const full = placed(t, look, p);
+    if (!full) continue;
+    flat.drawImage(full.canvas, full.x, full.y);
+    const bare = placed(t, { ...look, alpha: 100, stroke: 0, stroke2: 0, shadow: false, glow: 0, grad: false, blur: 0, motion: 0, warp: 'none' }, p);
+    list.push({ t, look, ps: findFont(look.font)?.ps || look.font, layout: full.layout, bare, full });
+  }
+  return psdOf(p, scan, done, flat.getImageData(0, 0, p.w, p.h).data, list);
 }
 
 // ---------- несохранённое ----------
@@ -716,16 +742,29 @@ async function mayLeave() {
 
 // ---------- раскладка по смыслу ----------
 
-const noSense = () => info.models.filter((m) => m.extra && !m.ok);
+/** Чтение корейского появилось позже остальных моделей: без него всё работает как раньше. */
+const noKorean = () => info.models.filter((m) => m.file.startsWith('read-korean') && !m.ok);
+const noSense = () => info.models.filter((m) => m.extra && !m.ok && !m.file.startsWith('read-korean'));
 /** Как раскладывать: true — по смыслу, false — по порядку, null — пока никак. */
 async function placeHow() {
-  const lack = noSense();
+  const lack = [...noSense(), ...noKorean()];
   if (S.settings.sense === false) return false;
-  if (!lack.length) return true;
+  if (!lack.length || (!noSense().length && S.settings.korean === false)) return true;
   if (fetching) return toast('Модели ещё скачиваются, ход виден вверху'), null;
   const mb = Math.round(lack.reduce((s, m) => s + m.size, 0) / 1e6);
+  if (!noSense().length) {
+    const say = await ask('Скачать чтение корейского?', [
+      `Программа научилась читать корейский текст. Нужно один раз скачать ещё ${mb} МБ.`,
+      'Для японского, английского и китайского ничего не меняется.',
+    ], [['get', 'Скачать'], ['skip', 'Не нужно'], ['no', 'Отмена']]);
+    if (say === 'get') getSense();
+    if (say !== 'skip') return null;
+    S.settings.korean = false;
+    saveSettings();
+    return true;
+  }
   const say = await ask('Раскладывать по смыслу?', [
-    'Программа прочитает текст в баблах и поставит каждую реплику туда, куда она подходит. Реклама и лишние места останутся пустыми. Понимает японский, английский и китайский.',
+    'Программа прочитает текст в баблах и поставит каждую реплику туда, куда она подходит. Реклама и лишние места останутся пустыми. Понимает японский, английский, китайский и корейский.',
     `Нужно один раз скачать модели, ${mb} МБ. Потом всё работает без интернета.`,
   ], [['get', 'Скачать'], ['order', 'Раскладывать по порядку'], ['no', 'Отмена']]);
   if (say === 'order') {

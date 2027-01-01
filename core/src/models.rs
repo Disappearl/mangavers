@@ -24,7 +24,7 @@ pub struct Spec {
     pub extra: bool,
 }
 
-pub const SPECS: [Spec; 9] = [
+pub const SPECS: [Spec; 11] = [
     Spec {
         file: "lama.onnx",
         title: "LaMa для манги",
@@ -86,6 +86,24 @@ pub const SPECS: [Spec; 9] = [
         size: 130_761,
         sha256: "681de4eb83154a397af49e2ddae4705041b12a22e16fe00860b829e889e5f47c",
         source: "Baberu OCR (genshiai-daichi), Apache-2.0",
+        extra: true,
+    },
+    Spec {
+        file: "read-korean.onnx",
+        title: "Чтение корейского",
+        url: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.onnx",
+        size: 13_418_787,
+        sha256: "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+        source: "PP-OCRv5 (PaddlePaddle), Apache-2.0",
+        extra: true,
+    },
+    Spec {
+        file: "read-korean.yml",
+        title: "Чтение корейского",
+        url: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.yml",
+        size: 96_039,
+        sha256: "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998",
+        source: "PP-OCRv5 (PaddlePaddle), Apache-2.0",
         extra: true,
     },
     Spec {

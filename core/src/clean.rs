@@ -225,7 +225,7 @@ pub fn surround(img: &RgbImage, m: &Mask) -> ([u8; 3], f32) {
 }
 
 /// Вылезли ли буквы за контур бабла на ровный серый рисунок: заливка оставила бы там белую кляксу и дыру в контуре.
-/// shortcut: если за контуром такая же белая бумага, дыру не заметит; понадобится — искать оборванные концы контура.
+/// Белую бумагу за контуром она не замечает, там дыру находит `cuts_line`.
 fn over_edge(img: &RgbImage, text: &Mask, bg: [u8; 3]) -> bool {
     let unit = img.width() as f32 / 1000.0;
     let zone = ring(text, (5.0 * unit).max(4.0) as i32, (16.0 * unit).max(12.0) as i32);
@@ -244,12 +244,49 @@ fn over_edge(img: &RgbImage, text: &Mask, bg: [u8; 3]) -> bool {
     hit * 100 > all * 3
 }
 
+/// Перережет ли заливка линию: буква лежит на контуре бабла, и по обе стороны от неё остаются оборванные концы.
+/// shortcut: у букв с белой обводкой концы отстоят от букв, и на белой бумаге их не заметит; понадобится — искать пару концов напротив.
+fn cuts_line(img: &RgbImage, text: &Mask, bg: [u8; 3]) -> bool {
+    let unit = img.width() as f32 / 1000.0;
+    // Вплотную к буквам заливка красит всё, дальше — только фон (см. `around`).
+    let (gone, near) = (text.dilate((2.0 * unit).max(2.0) as i32), text.dilate((16.0 * unit).max(12.0) as i32));
+    let dark = |x: i32, y: i32| (0..3).any(|c| (px(img, x, y)[c] as i32 - bg[c] as i32).abs() > 90);
+    let on_page = |x: i32, y: i32| x >= 0 && y >= 0 && x < img.width() as i32 && y < img.height() as i32;
+    let around = |x: i32, y: i32| (y - 1..=y + 1).flat_map(move |v| (x - 1..=x + 1).map(move |u| (u, v)));
+    let mut seen = vec![false; near.d.len()];
+    let mut ends = 0;
+    for i in 0..near.d.len() {
+        let (x, y) = (near.x + (i % near.w) as i32, near.y + (i / near.w) as i32);
+        let free = |x: i32, y: i32| near.at(x, y) && !gone.at(x, y) && dark(x, y);
+        if seen[i] || !free(x, y) || !around(x, y).any(|(u, v)| gone.at(u, v) && dark(u, v)) {
+            continue;
+        }
+        // Идём по линии от букв: дошла до края окрестности — это рисунок, а не остаток буквы.
+        let (mut way, mut out) = (vec![(x, y)], false);
+        seen[i] = true;
+        while let Some((x, y)) = way.pop() {
+            for (u, v) in around(x, y).filter(|&(u, v)| on_page(u, v)) {
+                if !near.at(u, v) {
+                    out |= dark(u, v);
+                } else if free(u, v) {
+                    let k = (v - near.y) as usize * near.w + (u - near.x) as usize;
+                    if !std::mem::replace(&mut seen[k], true) {
+                        way.push((u, v));
+                    }
+                }
+            }
+        }
+        ends += out as u32;
+    }
+    ends >= 2
+}
+
 /// Определяет фон места, нужна ли сеть, и форму бабла для вёрстки.
 pub fn study(img: &RgbImage, map: &GrayImage, r: &mut Region) {
     let m = text_mask(img, map, r);
     let (bg, share) = surround(img, &m);
     r.fill = bg;
-    r.flat = share >= if r.kind == Kind::Bubble { 0.93 } else { 0.97 } && !over_edge(img, &m, bg);
+    r.flat = share >= if r.kind == Kind::Bubble { 0.93 } else { 0.97 } && !over_edge(img, &m, bg) && !cuts_line(img, &m, bg);
     // Рамка текста — по буквам, если они нашлись.
     if let Some(b) = m.bbox() {
         r.text = b;
@@ -471,13 +508,16 @@ mod tests {
 
     #[test]
     fn letters_over_the_outline_go_to_the_network() {
-        // Белый бабл с чёрным контуром на светло-сером: верхняя буква вылезла за контур, вторая страница — без этого.
-        let page = |top: u32| {
-            let mut img = RgbImage::from_pixel(1000, 600, Rgb([232; 3]));
+        // Белый бабл с чёрным контуром: верхняя буква вылезла за контур или лежит внутри.
+        let page = |top: u32, paper: u8| {
+            let mut img = RgbImage::from_pixel(1000, 600, Rgb([paper; 3]));
             let mut ink = |b: [u32; 4], c: u8| (b[1]..b[3]).for_each(|y| (b[0]..b[2]).for_each(|x| img.put_pixel(x, y, Rgb([c; 3]))));
             ink([400, 200, 600, 500], 0);
             ink([403, 203, 597, 497], 255);
-            ink([480, top - 5, 520, top + 45], 255);
+            // На сером рисунке у буквы ещё и белая обводка.
+            if paper != 255 {
+                ink([480, top - 5, 520, top + 45], 255);
+            }
             let mut map = GrayImage::new(1000, 600);
             for y in [top, 300, 360] {
                 ink([485, y, 515, y + 40], 0);
@@ -487,7 +527,9 @@ mod tests {
             study(&img, &map, &mut r);
             r.flat
         };
-        assert!(!page(180), "буква на контуре — работа для сети");
-        assert!(page(240), "буквы внутри бабла заливаем цветом");
+        for paper in [232, 255] {
+            assert!(!page(180, paper), "буква на контуре — работа для сети");
+            assert!(page(240, paper), "буквы внутри бабла заливаем цветом");
+        }
     }
 }
