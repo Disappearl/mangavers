@@ -228,6 +228,38 @@ pub fn regions(img: &RgbImage, found: &[Found], map: &GrayImage) -> Vec<Region> 
     out
 }
 
+/// Оставляет звуки, в которых и вблизи видны буквы. На целой странице сеть принимает за буквы тени, волосы и узоры,
+/// а на том же месте крупным планом — уже нет. `look` — карта букв вырезанного куска.
+pub fn only_letters(img: &RgbImage, map: &GrayImage, regions: Vec<Region>, mut look: impl FnMut(&RgbImage) -> Result<GrayImage>) -> Result<Vec<Region>> {
+    let (w, h) = img.dimensions();
+    let mut out = Vec::new();
+    for r in regions {
+        if r.kind == Kind::Sfx {
+            let b = r.base;
+            let n = (((b[2] - b[0]).max(b[3] - b[1]) as f32 * 3.2) as u32).min(w).min(h);
+            let at = |a: i32, z: i32, len: u32| ((a + z - n as i32) / 2).clamp(0, (len - n) as i32);
+            let (x, y) = (at(b[0], b[2], w), at(b[1], b[3], h));
+            let near = look(&imageops::crop_imm(img, x as u32, y as u32, n, n).to_image())?;
+            let ink = letters_in(map, b.map(|v| v as f32), 90);
+            let (mut far, mut close, mut all) = (0u64, 0u64, 0u64);
+            for (i, _) in ink.d.iter().enumerate().filter(|(_, &v)| v != 0) {
+                let (px, py) = (ink.x + (i % ink.w) as i32, ink.y + (i / ink.w) as i32);
+                if let Some(p) = near.get_pixel_checked((px - x) as u32, (py - y) as u32) {
+                    far += map.get_pixel(px as u32, py as u32)[0] as u64;
+                    close += p[0] as u64;
+                    all += 1;
+                }
+            }
+            // shortcut: порог подобран на девяти страницах, мелкий бледный звук может пропасть; если теряются нужные — снизить.
+            if far + 3 * close < 216 * all {
+                continue;
+            }
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
 fn region(id: u32, kind: Kind, a: [f32; 4], t: [f32; 4], score: f32) -> Region {
     let int = |b: [f32; 4]| [b[0].floor() as i32, b[1].floor() as i32, b[2].ceil() as i32, b[3].ceil() as i32];
     Region { id, kind, area: int(a), text: int(t), base: int(t), score, flat: false, fill: [255; 3], top: 0, step: 1, spans: vec![], ..Default::default() }
@@ -283,6 +315,23 @@ mod tests {
         let s = starts(17000, 1856, 556);
         assert_eq!(*s.last().unwrap(), 17000 - 1856);
         assert!(s.windows(2).all(|p| p[1] - p[0] <= 1856 - 556));
+    }
+
+    #[test]
+    fn a_drawing_taken_for_a_sound_is_dropped() {
+        let img = RgbImage::new(400, 300);
+        // Издалека оба места похожи на буквы одинаково; вблизи — только правое, у самого края листа.
+        let map = GrayImage::from_fn(400, 300, |x, y| image::Luma([if (120..180).contains(&y) && ((40..100).contains(&x) || x >= 340) { 150 } else { 0 }]));
+        let at = |kind: Kind, x: f32| region(0, kind, [0.0; 4], [x, 120.0, x + 60.0, 180.0], 0.5);
+        let all = vec![at(Kind::Sfx, 40.0), at(Kind::Bubble, 200.0), at(Kind::Sfx, 340.0)];
+        let mut looks = 0;
+        let left = only_letters(&img, &map, all, |c| {
+            looks += 1;
+            assert_eq!(c.dimensions(), (192, 192));
+            Ok(GrayImage::from_fn(192, 192, |x, _| image::Luma([if looks == 2 && x >= 132 { 60 } else { 0 }])))
+        });
+        assert_eq!(left.unwrap().iter().map(|r| r.text[0]).collect::<Vec<_>>(), [200, 340]);
+        assert_eq!(looks, 2);
     }
 
     #[test]

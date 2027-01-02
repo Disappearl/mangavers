@@ -431,7 +431,11 @@ impl App {
             let found = vision::find_boxes(detector(n)?, &img, 0.38)?;
             Ok((found, vision::letter_map(letters(n)?, &img)?))
         })?;
-        let mut regions = vision::regions(&img, &found, &map);
+        let places = vision::regions(&img, &found, &map);
+        let mut regions = self.nets(|n| {
+            let net = letters(n)?;
+            vision::only_letters(&img, &map, places.clone(), |part| vision::letter_map(net, part))
+        })?;
         margin::mark(&img, rtl, &mut regions);
         if let Some(dir) = map_file.parent() {
             std::fs::create_dir_all(dir)?;
